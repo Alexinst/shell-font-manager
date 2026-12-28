@@ -1,59 +1,27 @@
 # Shell Font Manager
 
-通过 [Windhawk](https://windhawk.net/) 分区调整 Windows 界面的字体、字重和字号。可以只放大资源管理器的文件列表和桌面图标，同时让地址栏、开始菜单和 Windows 设置保持原样。
+[Windhawk](https://windhawk.net/) 模块，可分别调整资源管理器列表与桌面图标、资源管理器顶部、Windows 设置、开始菜单及其他系统界面的字体、字重和字号。
 
-**首次安装后，先指定一个已安装的字体家族。** 全局和分区字体都留空时，该区沿用应用原有的字体、字重和字号。模块不包含字体文件。
+## 安装
 
-## 安装和更新
+1. 停用作用于同一区域的其他字体替换模块。
+2. 复制 [shell-font-manager.wh.cpp](./shell-font-manager.wh.cpp) 的完整源码，在 Windhawk 新建 Mod，粘贴后按 `Ctrl+B` 编译。更新时编辑已有模块。
+3. 在模块设置中填入已安装的字体家族名并保存。**全局和分区字体都留空时，该区的字重和字号也保持原样。**
 
-1. 先停用作用于相同界面的其他字体替换模块，避免叠加。
-2. 打开 [shell-font-manager.wh.cpp](./shell-font-manager.wh.cpp)，点击 GitHub 的 **Copy raw file** 复制完整源码。
-3. 在 Windhawk 中选择「新建 Mod」。更新时请编辑已有的 `shell-font-manager` 模块。
-4. 用复制的源码替换编辑器内容，按 `Ctrl+B` 编译。退出编辑模式后，在模块的「设置」里配置并保存。
+## 配置
 
-## 只改一个区域
-
-例如，只想放大文件列表和桌面文字，可以让全局字体留空，在「资源管理器列表、左侧导航与桌面图标」中填写一个支持所需语言的字体家族名，将分区字号设为 `115`。保存后新开一个文件夹检查显示效果。若想恢复这一块的原始显示，关闭该分区即可。
-
-| 设置区域 | 主要覆盖范围 |
-| --- | --- |
-| 资源管理器经典控件 | 文件列表、导航树、桌面图标文字等 GDI 控件 |
-| 资源管理器现代控件 | 使用 DirectWrite 的部分地址栏、工具栏和任务栏文字 |
-| Windows 设置 | 设置页的导航、标题和说明 |
-| 开始菜单 | 应用列表等原生界面 |
-| 其他系统界面 | 搜索、通知、快捷设置和输入界面中的部分文字 |
-
-各区域按进程和文字绘制方式区分。网页内容、自绘控件和部分特殊文字可能保持原样。模块不会接管浏览器网页或修改系统字体文件。
-
-| 参数 | 全局默认值 | 分区设置 |
+| 参数 | 全局 | 分区 |
 | --- | --- | --- |
-| 字体家族 | 留空 | 留空继承全局值，填写字体家族名可单独覆盖 |
-| 字重 | `0` 沿用应用请求 | `-1` 继承全局值，`0` 沿用应用请求，`100–900` 指定字重 |
-| 字号 | `100` 保持原始大小 | `0` 继承全局值，`75–200` 按百分比缩放 |
+| 字体 | 已安装的字体家族名 | 留空继承全局 |
+| 字重 | `0` 沿用应用设置，`100–900` 指定字重 | `-1` 继承全局 |
+| 字号 | `75–200`%，默认 `100`% | `0` 继承全局 |
 
-实际粗细取决于字体提供的字重。默认保留已有的半粗体和粗体请求。勾选「粗体也使用指定字重」可以让这些文字一并使用配置的字重。
-
-## 排查和恢复
-
-- **没有变化**　确认使用字体家族名，检查所在分区是否启用，再重新打开受影响的窗口。日志会分别列出 GDI 和 DirectWrite 识别到的字体。
-- **文字被截断**　减小对应分区的字号。旧窗口可能缓存字体尺寸，避免反复开关模块。
-- **恢复原样**　关闭对应分区或禁用模块，再重新打开窗口。如果桌面仍沿用旧字号，等文件操作完成后再手动重启 Windows 资源管理器。
+只放大文件列表、左侧导航和桌面文字时，全局字体留空，在对应分区填写字体家族名，将字号设为 `110`。关闭该分区可恢复原样。
 
 ## 构建与测试
 
-从 Windhawk 编辑器安装时无需执行以下步骤。开发时，在 Windows 上使用 PowerShell 7.3 或更高版本和 Windhawk 自带的编译器运行
-
-```powershell
-./build.ps1 -Test
-```
-
-支持用 `-WindhawkRoot` 指定安装目录。脚本根据 `windhawk.ini` 定位编译器和引擎，在 `build/` 下生成 x86 和 x64 模块。独立测试使用 Windows 常见的 Arial 和 Segoe UI，检查分区继承、字体回退、缩放和图标保护。测试不将模块加载到系统进程。
+开发时用 PowerShell 7.3+ 运行 `./build.ps1 -Test`，使用 Windhawk 自带的编译器构建 x86、x64 模块并运行独立测试。
 
 ## 许可与致谢
 
-本项目使用 [MIT 许可证](./LICENSE)，源码保留了上游署名。
-
-- [Change More Fonts 1.3.0](https://windhawk.net/mods/change-more-fonts)，作者 xh1le
-- [Shell Font Changer Plus 1.4.2](https://windhawk.net/mods/shell-font-changer-plus)，作者 DavidHiFi
-
-感谢 Gabriela Cristei 的 Explorer Font Changer 和 wodenwhel 的 Explorer Font Size Changer。
+[MIT](./LICENSE) · 基于 xh1le 的 [Change More Fonts](https://windhawk.net/mods/change-more-fonts) 和 DavidHiFi 的 [Shell Font Changer Plus](https://windhawk.net/mods/shell-font-changer-plus)。感谢 Gabriela Cristei 和 wodenwhel。
