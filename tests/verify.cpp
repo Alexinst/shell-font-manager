@@ -81,6 +81,77 @@ bool testAreas() {
     return true;
 }
 
+bool TestSettingBoundaries() {
+    Preferences prefs;
+    prefs.families[L"General.FontFamily"] = L"  Arial  , Segoe UI";
+    for (const auto& [requested, expected] : {
+             std::pair{-1, 100}, {0, 100}, {74, 75}, {75, 75}, {76, 76},
+             {199, 199}, {200, 200}, {201, 200}}) {
+        prefs.numbers[L"General.TextSize"] = requested;
+        const auto config = prefs.read(L"explorer.exe");
+        CHECK(config.fontFamily == L"Arial" && config.classicFamily == L"Arial");
+        CHECK(config.fontScale == expected && config.classicScale == expected);
+    }
+    prefs.numbers[L"General.TextSize"] = 111;
+    for (const auto& [requested, expected] : {
+             std::pair{-1, 111}, {0, 111}, {74, 75}, {75, 75}, {200, 200}, {201, 200}}) {
+        prefs.numbers[L"ExplorerClassic.TextSize"] = requested;
+        const auto config = prefs.read(L"explorer.exe");
+        CHECK(config.classicScale == expected && config.fontScale == 111);
+    }
+    prefs.numbers[L"General.FontWeight"] = 500;
+    for (const auto& [requested, expected] : {
+             std::pair{-1, 500}, {0, 0}, {99, 100}, {100, 100}, {101, 101},
+             {899, 899}, {900, 900}, {901, 900}}) {
+        prefs.numbers[L"ExplorerModern.FontWeight"] = requested;
+        const auto config = prefs.read(L"explorer.exe");
+        CHECK(config.fontWeight == expected && config.classicWeight == 500);
+    }
+    prefs.families[L"General.FontFamily"].clear();
+    CHECK(prefs.read(L"explorer.exe").disableMod);
+    return true;
+}
+
+bool TestFontSelection() {
+    Preferences prefs;
+    prefs.families[L"General.FontFamily"] = L"Arial";
+    prefs.numbers[L"General.FontWeight"] = 500;
+    prefs.numbers[L"General.TextSize"] = 125;
+    auto rt = BuildRuntime(prefs.read(L"SystemSettings.exe"), true);
+    CHECK(rt->gdiValid && rt->dwValid);
+    CHECK(ChooseGdiWeight(599, *rt) == 500);
+    CHECK(ChooseGdiWeight(600, *rt) == 600);
+    CHECK(ChooseGdiWeight(700, *rt) == 700);
+    CHECK(SelectDWriteReplacement(L"Segoe UI", *rt).scale == 1.25f);
+    CHECK(SelectDWriteReplacement(L"Arial", *rt).scale == 1.0f);
+    CHECK(!SelectDWriteReplacement(L"Segoe UI, Segoe UI Emoji", *rt).font);
+    CHECK(!SelectDWriteReplacement(L"Consolas", *rt).font);
+    CHECK(!SelectDWriteReplacement(L"Unlisted Family", *rt).font);
+
+    LOGFONTW request{};
+    request.lfHeight = -16;
+    request.lfWeight = FW_NORMAL;
+    request.lfCharSet = DEFAULT_CHARSET;
+    wcscpy_s(request.lfFaceName, L"Segoe UI");
+    auto fixed = request;
+    fixed.lfPitchAndFamily = FIXED_PITCH;
+    CHECK(!ApplyToLogFontW(*rt, &fixed));
+    CHECK(ApplyToLogFontW(*rt, &request, GdiFontUse::dialog));
+    CHECK(request.lfHeight == -20 && request.lfWeight == 500);
+    CHECK(!_wcsicmp(request.lfFaceName, L"Arial"));
+    ApplyToLogFontW(*rt, &request, GdiFontUse::draw);
+    CHECK(request.lfHeight == -20);
+
+    prefs.numbers[L"General.ForceBaseWeight"] = 1;
+    rt = BuildRuntime(prefs.read(L"SystemSettings.exe"), true);
+    CHECK(ChooseGdiWeight(700, *rt) == 500);
+    prefs.families[L"ExplorerModern.FontFamily"] = L"Missing Test Family 9832";
+    rt = BuildRuntime(prefs.read(L"explorer.exe"), true);
+    CHECK(!rt->dwValid && rt->gdiValid);
+    CHECK(rt->missingDwFamilies.size() == 1 && rt->missingGdiFamilies.empty());
+    return true;
+}
+
 bool testClassicText() {
     Preferences prefs;
     prefs.families[L"General.FontFamily"] = L"Arial";
@@ -170,11 +241,12 @@ bool testModernText() {
 
 int main() {
     if (!CreateDWriteFactory()) return 1;
-    const bool ok = testAreas() && testClassicText() && testModernText();
+    const bool ok = testAreas() && TestSettingBoundaries() && TestFontSelection() &&
+                    testClassicText() && testModernText();
     PublishRuntime(nullptr);
     g_dwFactory->Release();
     g_dwFactory = nullptr;
     FreeLibrary(g_dwModule);
-    if (ok) std::puts("PASS defaults, area overrides, GDI, DirectWrite and glyph protection");
+    if (ok) std::puts("PASS defaults, bounds, area overrides, font selection, GDI, DirectWrite and glyph protection");
     return ok ? 0 : 1;
 }
