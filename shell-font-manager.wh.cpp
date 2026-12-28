@@ -160,7 +160,6 @@ SOFTWARE.
 */
 
 #include <uxtheme.h>
-#include <cmath>
 #include <dwrite.h>
 #include <dwrite_2.h>
 #include <dwrite_3.h>
@@ -172,6 +171,7 @@ SOFTWARE.
 #include <array>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -189,10 +189,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr int kGdiSampleWeights[] = {100, 200, 300, 350, 400, 500,
-                                     600, 700, 800, 900, 1000};
+constexpr int kGdiSampleWeights[] = {100, 200, 300, 350, 400, 500, 600, 700, 800, 900, 1000};
 
-constexpr const wchar_t* kDefaultReplaceFamilies[] = {
+constexpr const wchar_t* kShellFamilies[] = {
     // Windows shell font families.
     L"Segoe UI",
     L"Segoe UI Variable",
@@ -363,8 +362,12 @@ CreateFontIndirectW_t g_origCreateFontIndirectW = nullptr;
 
 struct InternalScope {
     bool previous;
-    InternalScope() : previous(t_internal) { t_internal = true; }
-    ~InternalScope() { t_internal = previous; }
+    InternalScope() : previous(t_internal) {
+        t_internal = true;
+    }
+    ~InternalScope() {
+        t_internal = previous;
+    }
     InternalScope(const InternalScope&) = delete;
     InternalScope& operator=(const InternalScope&) = delete;
 };
@@ -386,9 +389,7 @@ void PublishRuntime(std::shared_ptr<const Runtime> runtime) noexcept {
     ReleaseSRWLockExclusive(&g_runtimeLock);
 }
 
-// ---------------------------------------------------------------------------
 // String helpers
-// ---------------------------------------------------------------------------
 
 std::wstring ReadStringSetting(PCWSTR name) {
     return WindhawkUtils::StringSetting::make(L"%s", name).get();
@@ -467,8 +468,7 @@ std::vector<std::wstring> SplitList(std::wstring_view text) {
 
 std::wstring GetProcessPath() {
     std::vector<wchar_t> path(32768);
-    DWORD length = GetModuleFileNameW(nullptr, path.data(),
-                                      static_cast<DWORD>(path.size()));
+    DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length >= path.size()) {
         return {};
     }
@@ -484,9 +484,7 @@ std::wstring GetProcessBaseName() {
     return ToLower(path);
 }
 
-// ---------------------------------------------------------------------------
 // Process scope
-// ---------------------------------------------------------------------------
 
 // Process eligibility is independent of the per-area switches.
 constexpr const wchar_t* kShellProcesses[] = {
@@ -498,13 +496,75 @@ constexpr const wchar_t* kShellProcesses[] = {
 
 bool IsSupportedShellProcess(std::wstring_view name) {
     for (auto target : kShellProcesses) {
-        if (EqualsCI(name, target)) return true;
+        if (EqualsCI(name, target)) {
+            return true;
+        }
     }
     return false;
 }
 
+// Area settings
+
+std::wstring FirstFontFamily(std::wstring_view value) {
+    auto parts = SplitList(value);
+    // If a fallback list was pasted, use its first family.
+    return parts.empty() ? L"" : std::move(parts.front());
+}
+
+int NormalizeFontWeight(int weight) {
+    return weight == 0 ? 0 : std::clamp(weight, 100, 900);
+}
+
+int NormalizeFontScale(int value, int fallback) {
+    return value <= 0 ? fallback : std::clamp(value, 75, 200);
+}
+
+PCWSTR MainAreaKey(std::wstring_view processName) {
+    if (EqualsCI(processName, L"explorer.exe")) {
+        return L"ExplorerModern";
+    }
+    if (EqualsCI(processName, L"SystemSettings.exe")) {
+        return L"SettingsApp";
+    }
+    if (EqualsCI(processName, L"StartMenuExperienceHost.exe")) {
+        return L"StartMenu";
+    }
+    return L"OtherShell";
+}
+
+template <class Number, class Text>
+Settings ReadShellSettings(std::wstring_view processName, Number number, Text text) {
+    const FontStyle defaults{FirstFontFamily(text(L"General.FontFamily")),
+                             NormalizeFontWeight(number(L"General.FontWeight")),
+                             NormalizeFontScale(number(L"General.TextSize"), 100)};
+
+    auto readArea = [&](const std::wstring& prefix) {
+        auto family = FirstFontFamily(text((prefix + L".FontFamily").c_str()));
+        const int weight = number((prefix + L".FontWeight").c_str());
+        const int scale = number((prefix + L".TextSize").c_str());
+        return AreaSettings{number((prefix + L".Enabled").c_str()) != 0,
+                            {family.empty() ? defaults.family : std::move(family),
+                             weight < 0 ? defaults.weight : NormalizeFontWeight(weight),
+                             NormalizeFontScale(scale, defaults.scale)}};
+    };
+
+    Settings settings;
+    settings.explorer = EqualsCI(processName, L"explorer.exe");
+    settings.directWrite = readArea(MainAreaKey(processName));
+    // Only Explorer exposes a separate area for classic controls.
+    settings.gdi = settings.explorer ? readArea(L"ExplorerClassic") : settings.directWrite;
+    settings.forceBaseWeight = number(L"General.ForceBaseWeight") != 0;
+    settings.refreshWindows = number(L"Rendering.RefreshWindows") != 0;
+    return settings;
+}
+
+Settings LoadSettings(std::wstring_view name) {
+    return ReadShellSettings(
+        name, [](PCWSTR key) { return Wh_GetIntSetting(key); },
+        [](PCWSTR key) { return ReadStringSetting(key); });
+}
+
 // Font classification
-// ---------------------------------------------------------------------------
 
 bool IsMonospaceName(std::wstring_view lowerName) {
     static constexpr const wchar_t* kExact[] = {
@@ -543,8 +603,8 @@ bool IsMonospaceName(std::wstring_view lowerName) {
     // "Monotype" is a vendor prefix, not a monospace marker. Keep the common
     // proportional Monotype faces out of the false-positive set before the
     // broad "mono" substring check below.
-    if (ContainsCI(lowerName, L"monotype") &&
-        !ContainsCI(lowerName, L"mono ") && !ContainsCI(lowerName, L" mono")) {
+    if (ContainsCI(lowerName, L"monotype") && !ContainsCI(lowerName, L"mono ") &&
+        !ContainsCI(lowerName, L" mono")) {
         return false;
     }
     static constexpr const wchar_t* kParts[] = {
@@ -579,8 +639,7 @@ bool IsSymbolName(std::wstring_view lowerName) {
         }
     }
     static constexpr const wchar_t* kParts[] = {
-        L"symbol",  L"emoji",     L"mdl2",     L"fluent icons",
-        L"marlett", L"wingdings", L"webdings",
+        L"symbol", L"emoji", L"mdl2", L"fluent icons", L"marlett", L"wingdings", L"webdings",
     };
     for (auto part : kParts) {
         if (ContainsCI(lowerName, part)) {
@@ -597,9 +656,8 @@ bool IsProtectedScriptName(std::wstring_view lowerName) {
         }
     }
     static constexpr const wchar_t* kPrefixes[] = {
-        L"microsoft yahei", L"microsoft jhenghei", L"malgun gothic",
-        L"noto sans cjk",   L"noto serif cjk",     L"source han",
-        L"dengxian",
+        L"microsoft yahei", L"microsoft jhenghei", L"malgun gothic", L"noto sans cjk",
+        L"noto serif cjk",  L"source han",         L"dengxian",
     };
     for (auto prefix : kPrefixes) {
         if (StartsWithCI(lowerName, prefix)) {
@@ -629,21 +687,20 @@ bool IsUnsupportedCharset(BYTE charset) {
 }
 
 bool IsProtectedFamily(const std::wstring& lowerName, BYTE charset, bool fixedPitch) {
-    return lowerName.empty() || lowerName.front() == L'@' ||
-           IsUnsupportedCharset(charset) || fixedPitch || IsMonospaceName(lowerName) ||
-           IsSymbolName(lowerName) || IsProtectedScriptName(lowerName);
+    return lowerName.empty() || lowerName.front() == L'@' || IsUnsupportedCharset(charset) ||
+           fixedPitch || IsMonospaceName(lowerName) || IsSymbolName(lowerName) ||
+           IsProtectedScriptName(lowerName);
 }
 
 bool IsTargetFamily(std::wstring_view name, const ReplacementFont& font) {
     return !name.empty() &&
-           (EqualsCI(name, font.family) ||
-            EqualsCI(name, font.dwFamily) ||
+           (EqualsCI(name, font.family) || EqualsCI(name, font.dwFamily) ||
             std::any_of(font.gdiFaces.begin(), font.gdiFaces.end(),
                         [name](const auto& face) { return EqualsCI(name, face); }));
 }
 
 bool IsShellFamily(std::wstring_view family) {
-    return std::any_of(std::begin(kDefaultReplaceFamilies), std::end(kDefaultReplaceFamilies),
+    return std::any_of(std::begin(kShellFamilies), std::end(kShellFamilies),
                        [family](auto name) { return EqualsCI(family, name); });
 }
 
@@ -664,20 +721,15 @@ struct FamilySuffix {
 
 const FamilySuffix* FindFamilySuffix(std::wstring_view family) {
     static constexpr FamilySuffix suffixes[] = {
-        {L" extra light", 200}, {L" extralight", 200},
-        {L" ultra light", 200}, {L" ultralight", 200},
-        {L" semi light", 350},  {L" semilight", 350},
-        {L" semi bold", 600},   {L" semibold", 600},
-        {L" demi bold", 600},   {L" demibold", 600},
-        {L" extra bold", 800},  {L" extrabold", 800},
-        {L" ultra bold", 800},  {L" ultrabold", 800},
-        {L" extra black", 950}, {L" extrablack", 950},
-        {L" thin", 100},        {L" light", 300},
-        {L" regular", 400},     {L" normal", 400},
-        {L" book", 400},        {L" medium", 500},
-        {L" bold", 700},        {L" black", 900},
-        {L" heavy", 900},       {L" italic", 0},
-        {L" oblique", 0},
+        {L" extra light", 200}, {L" extralight", 200}, {L" ultra light", 200},
+        {L" ultralight", 200},  {L" semi light", 350}, {L" semilight", 350},
+        {L" semi bold", 600},   {L" semibold", 600},   {L" demi bold", 600},
+        {L" demibold", 600},    {L" extra bold", 800}, {L" extrabold", 800},
+        {L" ultra bold", 800},  {L" ultrabold", 800},  {L" extra black", 950},
+        {L" extrablack", 950},  {L" thin", 100},       {L" light", 300},
+        {L" regular", 400},     {L" normal", 400},     {L" book", 400},
+        {L" medium", 500},      {L" bold", 700},       {L" black", 900},
+        {L" heavy", 900},       {L" italic", 0},       {L" oblique", 0},
     };
     for (const auto& suffix : suffixes) {
         if (family.size() > suffix.text.size() && family.ends_with(suffix.text)) {
@@ -703,17 +755,13 @@ int ChooseGdiWeight(int originalWeight, const Runtime& rt) {
     return rt.settings.ResolveWeight(originalWeight, rt.settings.gdi.style);
 }
 
-DWRITE_FONT_WEIGHT ChooseDWriteWeight(DWRITE_FONT_WEIGHT originalWeight,
-                                      int namedWeight,
+DWRITE_FONT_WEIGHT ChooseDWriteWeight(DWRITE_FONT_WEIGHT originalWeight, int namedWeight,
                                       const Runtime& rt) {
-    return static_cast<DWRITE_FONT_WEIGHT>(
-        rt.settings.ResolveWeight(SourceWeight(namedWeight, originalWeight),
-                                  rt.settings.directWrite.style));
+    return static_cast<DWRITE_FONT_WEIGHT>(rt.settings.ResolveWeight(
+        SourceWeight(namedWeight, originalWeight), rt.settings.directWrite.style));
 }
 
-// ---------------------------------------------------------------------------
 // Logging
-// ---------------------------------------------------------------------------
 
 void LogInitInfo(const Runtime& rt, const std::wstring& processName) {
     Wh_Log(L"Shell Font Manager in %s", processName.c_str());
@@ -722,16 +770,14 @@ void LogInitInfo(const Runtime& rt, const std::wstring& processName) {
            rt.settings.directWrite.style.scale, rt.dwValid);
     Wh_Log(L"GDI regular='%s' bold='%s' weight=%d size=%d%% active=%d",
            GdiFaceForWeight(rt.defaultFont, FW_NORMAL).c_str(),
-           GdiFaceForWeight(rt.defaultFont, FW_BOLD).c_str(),
-           rt.settings.gdi.style.weight, rt.settings.gdi.style.scale, rt.gdiValid);
+           GdiFaceForWeight(rt.defaultFont, FW_BOLD).c_str(), rt.settings.gdi.style.weight,
+           rt.settings.gdi.style.scale, rt.gdiValid);
     Wh_Log(
         L"Known limits: WebView2 content and layout ranges with custom font "
         L"collections lacking the target family. DWM title bars are outside this module.");
 }
 
-// ---------------------------------------------------------------------------
 // GDI face resolution
-// ---------------------------------------------------------------------------
 
 struct GdiCandidate {
     std::wstring name;
@@ -744,8 +790,7 @@ struct GdiFontCatalog {
     std::unordered_map<std::wstring, GdiCandidate> candidates;
     bool failed = false;
 
-    explicit GdiFontCatalog(bool enabled)
-        : dc(enabled ? CreateCompatibleDC(nullptr) : nullptr) {}
+    explicit GdiFontCatalog(bool enabled) : dc(enabled ? CreateCompatibleDC(nullptr) : nullptr) {}
     ~GdiFontCatalog() {
         if (dc) {
             DeleteDC(dc);
@@ -755,12 +800,10 @@ struct GdiFontCatalog {
     GdiFontCatalog& operator=(const GdiFontCatalog&) = delete;
 };
 
-int CALLBACK GdiEnumProc(const LOGFONTW* logFont,
-                         const TEXTMETRICW*, DWORD, LPARAM lParam) {
+int CALLBACK GdiEnumProc(const LOGFONTW* logFont, const TEXTMETRICW*, DWORD, LPARAM lParam) {
     auto& catalog = *reinterpret_cast<GdiFontCatalog*>(lParam);
     try {
-        std::wstring name(logFont->lfFaceName,
-                          wcsnlen(logFont->lfFaceName, LF_FACESIZE));
+        std::wstring name(logFont->lfFaceName, wcsnlen(logFont->lfFaceName, LF_FACESIZE));
         if (name.empty() || name[0] == L'@') {
             return 1;
         }
@@ -768,10 +811,10 @@ int CALLBACK GdiEnumProc(const LOGFONTW* logFont,
         auto [entry, inserted] = catalog.candidates.try_emplace(lower);
         if (inserted) {
             auto* suffix = FindFamilySuffix(lower);
-            entry->second = {std::move(name),
-                             suffix ? lower.substr(0, lower.size() - suffix->text.size())
-                                    : std::wstring(),
-                             logFont->lfItalic != 0};
+            entry->second = {
+                std::move(name),
+                suffix ? lower.substr(0, lower.size() - suffix->text.size()) : std::wstring(),
+                logFont->lfItalic != 0};
         } else if (!logFont->lfItalic) {
             entry->second.italic = false;
         }
@@ -815,8 +858,8 @@ int GetRealizedGdiWeight(HDC dc, const std::wstring& face, int weight) {
     if (old && old != HGDI_ERROR) {
         wchar_t selected[LF_FACESIZE] = {};
         TEXTMETRICW metrics{};
-        if (GetTextFaceW(dc, LF_FACESIZE, selected) > 0 &&
-            EqualsCI(selected, face) && GetTextMetricsW(dc, &metrics)) {
+        if (GetTextFaceW(dc, LF_FACESIZE, selected) > 0 && EqualsCI(selected, face) &&
+            GetTextMetricsW(dc, &metrics)) {
             realizedWeight = metrics.tmWeight;
         }
         SelectObject(dc, old);
@@ -848,8 +891,8 @@ std::wstring ChooseGdiFace(HDC dc, const std::vector<const GdiCandidate*>& candi
 
 bool ResolveGdiFaces(ReplacementFont& font, const GdiFontCatalog& catalog) {
     if (font.family.size() >= LF_FACESIZE) {
-        Wh_Log(L"Font family '%s' is too long for GDI (maximum %d characters)",
-               font.family.c_str(), LF_FACESIZE - 1);
+        Wh_Log(L"Font family '%s' is too long for GDI (maximum %d characters)", font.family.c_str(),
+               LF_FACESIZE - 1);
         return false;
     }
     if (!catalog.dc || catalog.failed) {
@@ -886,9 +929,7 @@ bool ResolveGdiFaces(ReplacementFont& font, const GdiFontCatalog& catalog) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
 // DirectWrite helpers
-// ---------------------------------------------------------------------------
 
 IDWriteFactory* g_dwFactory = nullptr;
 HMODULE g_dwModule = nullptr;
@@ -906,8 +947,7 @@ std::wstring GetLocalizedFamilyName(IDWriteLocalizedStrings* names) {
         index = 0;
     }
     UINT32 length = 0;
-    if (FAILED(names->GetStringLength(index, &length)) || length == 0 ||
-        length > 256) {
+    if (FAILED(names->GetStringLength(index, &length)) || length == 0 || length > 256) {
         return {};
     }
     std::wstring result(length + 1, L'\0');
@@ -926,16 +966,14 @@ std::wstring GetFamilyName(IDWriteFontFamily* family) {
     return GetLocalizedFamilyName(names.Get());
 }
 
-bool FindDWriteFamilyExact(IDWriteFontCollection* collection,
-                           const std::wstring& name,
+bool FindDWriteFamilyExact(IDWriteFontCollection* collection, const std::wstring& name,
                            std::wstring* result) {
     if (!collection || name.empty()) {
         return false;
     }
     UINT32 index = 0;
     BOOL exists = FALSE;
-    if (FAILED(collection->FindFamilyName(name.c_str(), &index, &exists)) ||
-        !exists) {
+    if (FAILED(collection->FindFamilyName(name.c_str(), &index, &exists)) || !exists) {
         return false;
     }
     IDWriteFontFamily* family = nullptr;
@@ -964,8 +1002,7 @@ bool FindDWriteFamily(IDWriteFontCollection* collection, const std::wstring& nam
         return true;
     }
     auto stripped = StripWeightSuffix(name);
-    return !EqualsCI(stripped, name) &&
-           FindDWriteFamilyExact(collection, stripped, result);
+    return !EqualsCI(stripped, name) && FindDWriteFamilyExact(collection, stripped, result);
 }
 
 bool ResolveDWriteFamily(ReplacementFont& target, IDWriteFontCollection* collection,
@@ -984,37 +1021,31 @@ bool ResolveDWriteFamily(ReplacementFont& target, IDWriteFontCollection* collect
     IDWriteTextFormat* testFormat = nullptr;
     HRESULT hr = g_dwFactory->CreateTextFormat(
         resolved.c_str(), nullptr, static_cast<DWRITE_FONT_WEIGHT>(baseWeight),
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"en-us",
-        &testFormat);
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"en-us", &testFormat);
     if (FAILED(hr) || !testFormat) {
-        hr = g_dwFactory->CreateTextFormat(
-            resolved.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f,
-            L"en-us", &testFormat);
+        hr = g_dwFactory->CreateTextFormat(resolved.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                           DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                           14.0f, L"en-us", &testFormat);
     }
     if (FAILED(hr) || !testFormat) {
-        Wh_Log(L"DirectWrite CreateTextFormat failed for '%s' (hr=0x%08X)",
-               resolved.c_str(), static_cast<unsigned>(hr));
+        Wh_Log(L"DirectWrite CreateTextFormat failed for '%s' (hr=0x%08X)", resolved.c_str(),
+               static_cast<unsigned>(hr));
         return false;
     }
     testFormat->Release();
 
     UINT32 familyIndex = 0;
     BOOL exists = FALSE;
-    if (SUCCEEDED(collection->FindFamilyName(resolved.c_str(), &familyIndex,
-                                             &exists)) &&
-        exists) {
+    if (SUCCEEDED(collection->FindFamilyName(resolved.c_str(), &familyIndex, &exists)) && exists) {
         IDWriteFontFamily* family = nullptr;
-        if (SUCCEEDED(collection->GetFontFamily(familyIndex, &family)) &&
-            family) {
+        if (SUCCEEDED(collection->GetFontFamily(familyIndex, &family)) && family) {
             std::vector<int> weights;
             UINT32 fontCount = family->GetFontCount();
             for (UINT32 i = 0; i < fontCount && i < 32; i++) {
                 IDWriteFont* font = nullptr;
                 if (SUCCEEDED(family->GetFont(i, &font)) && font) {
                     int weight = static_cast<int>(font->GetWeight());
-                    if (std::find(weights.begin(), weights.end(), weight) ==
-                        weights.end()) {
+                    if (std::find(weights.begin(), weights.end(), weight) == weights.end()) {
                         weights.push_back(weight);
                     }
                     font->Release();
@@ -1028,8 +1059,7 @@ bool ResolveDWriteFamily(ReplacementFont& target, IDWriteFontCollection* collect
                 }
                 weightList += std::to_wstring(weight);
             }
-            Wh_Log(L"DirectWrite family '%s' weights=[%s]", resolved.c_str(),
-                   weightList.c_str());
+            Wh_Log(L"DirectWrite family '%s' weights=[%s]", resolved.c_str(), weightList.c_str());
         }
     }
 
@@ -1037,72 +1067,7 @@ bool ResolveDWriteFamily(ReplacementFont& target, IDWriteFontCollection* collect
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Settings and runtime construction
-// ---------------------------------------------------------------------------
-
-std::wstring FirstFontFamily(std::wstring_view value) {
-    auto parts = SplitList(value);
-    // If a fallback list was pasted, use its first family.
-    return parts.empty() ? L"" : std::move(parts.front());
-}
-
-int NormalizeFontWeight(int weight) {
-    return weight == 0 ? 0 : std::clamp(weight, 100, 900);
-}
-
-int NormalizeFontScale(int value, int fallback) {
-    return value <= 0 ? fallback : std::clamp(value, 75, 200);
-}
-
-PCWSTR MainAreaKey(std::wstring_view processName) {
-    if (EqualsCI(processName, L"explorer.exe")) {
-        return L"ExplorerModern";
-    }
-    if (EqualsCI(processName, L"SystemSettings.exe")) {
-        return L"SettingsApp";
-    }
-    if (EqualsCI(processName, L"StartMenuExperienceHost.exe")) {
-        return L"StartMenu";
-    }
-    return L"OtherShell";
-}
-
-template <class Number, class Text>
-Settings ReadShellSettings(std::wstring_view processName, Number number, Text text) {
-    const FontStyle defaults{
-        FirstFontFamily(text(L"General.FontFamily")),
-        NormalizeFontWeight(number(L"General.FontWeight")),
-        NormalizeFontScale(number(L"General.TextSize"), 100)
-    };
-
-    auto readArea = [&](const std::wstring& prefix) {
-        auto family = FirstFontFamily(text((prefix + L".FontFamily").c_str()));
-        const int weight = number((prefix + L".FontWeight").c_str());
-        const int scale = number((prefix + L".TextSize").c_str());
-        return AreaSettings{
-            number((prefix + L".Enabled").c_str()) != 0,
-            {family.empty() ? defaults.family : std::move(family),
-             weight < 0 ? defaults.weight : NormalizeFontWeight(weight),
-             NormalizeFontScale(scale, defaults.scale)}
-        };
-    };
-
-    Settings settings;
-    settings.explorer = EqualsCI(processName, L"explorer.exe");
-    settings.directWrite = readArea(MainAreaKey(processName));
-    // Only Explorer exposes a separate area for classic controls.
-    settings.gdi = settings.explorer ? readArea(L"ExplorerClassic") : settings.directWrite;
-    settings.forceBaseWeight = number(L"General.ForceBaseWeight") != 0;
-    settings.refreshWindows = number(L"Rendering.RefreshWindows") != 0;
-    return settings;
-}
-
-Settings LoadSettings(std::wstring_view name) {
-    return ReadShellSettings(name,
-        [](PCWSTR key) { return Wh_GetIntSetting(key); },
-        [](PCWSTR key) { return ReadStringSetting(key); });
-}
+// Runtime construction
 
 std::shared_ptr<Runtime> BuildRuntime(Settings settings, bool refreshFonts) {
     InternalScope internalScope;
@@ -1112,8 +1077,7 @@ std::shared_ptr<Runtime> BuildRuntime(Settings settings, bool refreshFonts) {
 
     ComPtr<IDWriteFontCollection>& collection = runtime->dwCollection;
     if (!runtime->settings.directWrite.IsDisabled() && g_dwFactory &&
-        FAILED(g_dwFactory->GetSystemFontCollection(
-                           collection.GetAddressOf(), refreshFonts))) {
+        FAILED(g_dwFactory->GetSystemFontCollection(collection.GetAddressOf(), refreshFonts))) {
         Wh_Log(L"Could not read the DirectWrite system font collection");
     }
     GdiFontCatalog catalog(!runtime->settings.gdi.IsDisabled());
@@ -1128,8 +1092,11 @@ std::shared_ptr<Runtime> BuildRuntime(Settings settings, bool refreshFonts) {
     const auto& cfg = runtime->settings;
     font.family = cfg.directWrite.style.family;
     if (!cfg.directWrite.IsDisabled()) {
-        runtime->dwValid = ResolveDWriteFamily(font, collection.Get(), cfg.directWrite.style.weight);
-        if (!runtime->dwValid) runtime->missingDwFamilies.push_back(font.family);
+        runtime->dwValid =
+            ResolveDWriteFamily(font, collection.Get(), cfg.directWrite.style.weight);
+        if (!runtime->dwValid) {
+            runtime->missingDwFamilies.push_back(font.family);
+        }
     }
     if (!cfg.gdi.IsDisabled()) {
         ReplacementFont classic;
@@ -1144,9 +1111,7 @@ std::shared_ptr<Runtime> BuildRuntime(Settings settings, bool refreshFonts) {
     return runtime;
 }
 
-// ---------------------------------------------------------------------------
 // GDI hooks
-// ---------------------------------------------------------------------------
 
 using CreateFontIndirectA_t = decltype(&CreateFontIndirectA);
 using CreateFontIndirectExW_t = decltype(&CreateFontIndirectExW);
@@ -1187,15 +1152,9 @@ enum class GdiFontUse {
     draw,    // Text is drawn with a font that already exists.
 };
 
-void ApplyGdiFaceDecision(const Runtime& rt,
-                          const std::wstring& face,
-                          BYTE charset,
-                          bool fixedPitch,
-                          int& weight,
-                          int& height,
-                          int& width,
-                          std::wstring& newFace,
-                          bool& changed,
+void ApplyGdiFaceDecision(const Runtime& rt, const std::wstring& face, BYTE charset,
+                          bool fixedPitch, int& weight, int& height, int& width,
+                          std::wstring& newFace, bool& changed,
                           GdiFontUse use = GdiFontUse::create) {
     changed = false;
     std::wstring lower = ToLower(Trim(face));
@@ -1237,21 +1196,18 @@ void ApplyGdiFaceDecision(const Runtime& rt,
     }
 }
 
-bool ApplyToLogFontW(const Runtime& rt, LOGFONTW* logFont,
-                     GdiFontUse use = GdiFontUse::create) {
+bool ApplyToLogFontW(const Runtime& rt, LOGFONTW* logFont, GdiFontUse use = GdiFontUse::create) {
     if (!logFont) {
         return false;
     }
-    std::wstring face(logFont->lfFaceName,
-                      wcsnlen(logFont->lfFaceName, LF_FACESIZE));
+    std::wstring face(logFont->lfFaceName, wcsnlen(logFont->lfFaceName, LF_FACESIZE));
     int weight = logFont->lfWeight;
     int height = logFont->lfHeight;
     int width = logFont->lfWidth;
     std::wstring newFace;
     bool changed = false;
-    ApplyGdiFaceDecision(rt, face, logFont->lfCharSet,
-                         IsFixedPitch(logFont->lfPitchAndFamily), weight,
-                         height, width, newFace, changed, use);
+    ApplyGdiFaceDecision(rt, face, logFont->lfCharSet, IsFixedPitch(logFont->lfPitchAndFamily),
+                         weight, height, width, newFace, changed, use);
     if (!changed) {
         return false;
     }
@@ -1264,9 +1220,7 @@ bool ApplyToLogFontW(const Runtime& rt, LOGFONTW* logFont,
     return true;
 }
 
-// ---------------------------------------------------------------------------
 // Classic dialog fonts
-// ---------------------------------------------------------------------------
 
 // user32 creates the font of a dialog template with CreateFontIndirectW, then
 // calls GetTextFaceAliasW to check that it got the family it asked for. If the
@@ -1303,8 +1257,7 @@ bool IsUser32Address(void* address) {
 
 int WINAPI GetTextFaceAliasW_Hook(HDC dc, int count, LPWSTR face) {
     const auto& request = t_dialogFont;
-    if (request.font && GetRuntimeSnapshot() &&
-        GetCurrentObject(dc, OBJ_FONT) == request.font) {
+    if (request.font && GetRuntimeSnapshot() && GetCurrentObject(dc, OBJ_FONT) == request.font) {
         const int length = static_cast<int>(wcsnlen(request.face, LF_FACESIZE)) + 1;
         if (!face) {
             return length;
@@ -1317,8 +1270,7 @@ int WINAPI GetTextFaceAliasW_Hook(HDC dc, int count, LPWSTR face) {
     return g_origGetTextFaceAliasW(dc, count, face);
 }
 
-// Explorer can paint with an HFONT cached before the mod was loaded or
-// created inside a system component that bypassed the public creation APIs.
+// A control may draw with a cached font created before the mod loaded.
 std::shared_ptr<const Runtime> GetGdiDrawRuntime() {
     if (t_internal) {
         return nullptr;
@@ -1331,7 +1283,7 @@ std::shared_ptr<const Runtime> GetGdiDrawRuntime() {
 }
 
 class ScopedDrawFont {
-   public:
+public:
     ScopedDrawFont(HDC dc, const Runtime& rt) : dc_(dc) {
         if (GetDeviceCaps(dc, TECHNOLOGY) != DT_RASDISPLAY) {
             return;
@@ -1367,14 +1319,13 @@ class ScopedDrawFont {
     ScopedDrawFont(const ScopedDrawFont&) = delete;
     ScopedDrawFont& operator=(const ScopedDrawFont&) = delete;
 
-   private:
+private:
     HDC dc_;
     HFONT font_ = nullptr;
     HGDIOBJ original_ = nullptr;
 };
 
-int WINAPI DrawTextW_Hook(HDC dc, LPCWSTR text, int count, LPRECT rect,
-                         UINT format) {
+int WINAPI DrawTextW_Hook(HDC dc, LPCWSTR text, int count, LPRECT rect, UINT format) {
     auto rt = GetGdiDrawRuntime();
     if (!rt) {
         return g_origDrawTextW(dc, text, count, rect, format);
@@ -1384,8 +1335,8 @@ int WINAPI DrawTextW_Hook(HDC dc, LPCWSTR text, int count, LPRECT rect,
     return g_origDrawTextW(dc, text, count, rect, format);
 }
 
-int WINAPI DrawTextExW_Hook(HDC dc, LPWSTR text, int count, LPRECT rect,
-                           UINT format, LPDRAWTEXTPARAMS params) {
+int WINAPI DrawTextExW_Hook(HDC dc, LPWSTR text, int count, LPRECT rect, UINT format,
+                            LPDRAWTEXTPARAMS params) {
     auto rt = GetGdiDrawRuntime();
     if (!rt) {
         return g_origDrawTextExW(dc, text, count, rect, format, params);
@@ -1397,8 +1348,7 @@ int WINAPI DrawTextExW_Hook(HDC dc, LPWSTR text, int count, LPRECT rect,
 
 bool ConvertGdiFaceToAnsi(PCWSTR face, char (&result)[LF_FACESIZE]) {
     wchar_t roundTrip[LF_FACESIZE] = {};
-    return WideCharToMultiByte(CP_ACP, 0, face, -1, result, LF_FACESIZE,
-                               nullptr, nullptr) &&
+    return WideCharToMultiByte(CP_ACP, 0, face, -1, result, LF_FACESIZE, nullptr, nullptr) &&
            MultiByteToWideChar(CP_ACP, 0, result, -1, roundTrip, LF_FACESIZE) &&
            wcscmp(roundTrip, face) == 0;
 }
@@ -1422,8 +1372,7 @@ void ApplyToLogFontA(const Runtime& rt, LOGFONTA* logFont) {
     wide.lfQuality = logFont->lfQuality;
     wide.lfPitchAndFamily = logFont->lfPitchAndFamily;
     wchar_t originalWide[LF_FACESIZE] = {};
-    if (!MultiByteToWideChar(CP_ACP, 0, logFont->lfFaceName, -1, originalWide,
-                            LF_FACESIZE)) {
+    if (!MultiByteToWideChar(CP_ACP, 0, logFont->lfFaceName, -1, originalWide, LF_FACESIZE)) {
         return;
     }
     wcscpy_s(wide.lfFaceName, originalWide);
@@ -1459,8 +1408,8 @@ HFONT WINAPI CreateFontIndirectW_Hook(const LOGFONTW* logFont) {
         }
         LOGFONTW copy = *logFont;
         InternalScope scope;
-        const bool changed = ApplyToLogFontW(
-            *rt, &copy, fromDialog ? GdiFontUse::dialog : GdiFontUse::create);
+        const bool changed =
+            ApplyToLogFontW(*rt, &copy, fromDialog ? GdiFontUse::dialog : GdiFontUse::create);
         HFONT font = g_origCreateFontIndirectW(&copy);
         if (fromDialog && changed && font) {
             t_dialogFont.font = font;
@@ -1496,8 +1445,8 @@ bool CopyExtendedLogFont(const T& original, T& copy) {
     if (axes > MM_MAX_NUMAXES) {
         return false;
     }
-    const size_t size = offsetof(T, elfDesignVector) +
-                        offsetof(DESIGNVECTOR, dvValues) + axes * sizeof(LONG);
+    const size_t size =
+        offsetof(T, elfDesignVector) + offsetof(DESIGNVECTOR, dvValues) + axes * sizeof(LONG);
     memcpy(&copy, &original, size);
     return true;
 }
@@ -1544,32 +1493,20 @@ HFONT WINAPI CreateFontIndirectExA_Hook(const ENUMLOGFONTEXDVA* logFont) {
     }
 }
 
-HFONT WINAPI CreateFontW_Hook(int height,
-                              int width,
-                              int escapement,
-                              int orientation,
-                              int weight,
-                              DWORD italic,
-                              DWORD underline,
-                              DWORD strikeOut,
-                              DWORD charset,
-                              DWORD outPrecision,
-                              DWORD clipPrecision,
-                              DWORD quality,
-                              DWORD pitchAndFamily,
-                              LPCWSTR faceName) {
+HFONT WINAPI CreateFontW_Hook(int height, int width, int escapement, int orientation, int weight,
+                              DWORD italic, DWORD underline, DWORD strikeOut, DWORD charset,
+                              DWORD outPrecision, DWORD clipPrecision, DWORD quality,
+                              DWORD pitchAndFamily, LPCWSTR faceName) {
     if (t_internal) {
-        return g_origCreateFontW(height, width, escapement, orientation, weight,
-                                 italic, underline, strikeOut, charset,
-                                 outPrecision, clipPrecision, quality,
+        return g_origCreateFontW(height, width, escapement, orientation, weight, italic, underline,
+                                 strikeOut, charset, outPrecision, clipPrecision, quality,
                                  pitchAndFamily, faceName);
     }
     try {
         auto rt = GetRuntimeSnapshot();
         if (!rt || !rt->gdiValid || !faceName) {
-            return g_origCreateFontW(height, width, escapement, orientation,
-                                     weight, italic, underline, strikeOut,
-                                     charset, outPrecision, clipPrecision,
+            return g_origCreateFontW(height, width, escapement, orientation, weight, italic,
+                                     underline, strikeOut, charset, outPrecision, clipPrecision,
                                      quality, pitchAndFamily, faceName);
         }
 
@@ -1580,64 +1517,47 @@ HFONT WINAPI CreateFontW_Hook(int height,
         int newWidth = width;
         bool changed = false;
         InternalScope scope;
-        ApplyGdiFaceDecision(*rt, face, static_cast<BYTE>(charset),
-                             IsFixedPitch(pitchAndFamily), newWeight,
-                             newHeight, newWidth, newFace, changed);
+        ApplyGdiFaceDecision(*rt, face, static_cast<BYTE>(charset), IsFixedPitch(pitchAndFamily),
+                             newWeight, newHeight, newWidth, newFace, changed);
         if (!changed) {
-            return g_origCreateFontW(height, width, escapement, orientation,
-                                     weight, italic, underline, strikeOut,
-                                     charset, outPrecision, clipPrecision,
+            return g_origCreateFontW(height, width, escapement, orientation, weight, italic,
+                                     underline, strikeOut, charset, outPrecision, clipPrecision,
                                      quality, pitchAndFamily, faceName);
         }
-        return g_origCreateFontW(
-            newHeight, newWidth, escapement, orientation, newWeight, italic,
-            underline, strikeOut, charset, outPrecision, clipPrecision, quality,
-            pitchAndFamily, newFace.empty() ? faceName : newFace.c_str());
+        return g_origCreateFontW(newHeight, newWidth, escapement, orientation, newWeight, italic,
+                                 underline, strikeOut, charset, outPrecision, clipPrecision,
+                                 quality, pitchAndFamily,
+                                 newFace.empty() ? faceName : newFace.c_str());
     } catch (...) {
-        return g_origCreateFontW(height, width, escapement, orientation, weight,
-                                 italic, underline, strikeOut, charset,
-                                 outPrecision, clipPrecision, quality,
+        return g_origCreateFontW(height, width, escapement, orientation, weight, italic, underline,
+                                 strikeOut, charset, outPrecision, clipPrecision, quality,
                                  pitchAndFamily, faceName);
     }
 }
 
-HFONT WINAPI CreateFontA_Hook(int height,
-                              int width,
-                              int escapement,
-                              int orientation,
-                              int weight,
-                              DWORD italic,
-                              DWORD underline,
-                              DWORD strikeOut,
-                              DWORD charset,
-                              DWORD outPrecision,
-                              DWORD clipPrecision,
-                              DWORD quality,
-                              DWORD pitchAndFamily,
-                              LPCSTR faceName) {
+HFONT WINAPI CreateFontA_Hook(int height, int width, int escapement, int orientation, int weight,
+                              DWORD italic, DWORD underline, DWORD strikeOut, DWORD charset,
+                              DWORD outPrecision, DWORD clipPrecision, DWORD quality,
+                              DWORD pitchAndFamily, LPCSTR faceName) {
     if (t_internal) {
-        return g_origCreateFontA(height, width, escapement, orientation, weight,
-                                 italic, underline, strikeOut, charset,
-                                 outPrecision, clipPrecision, quality,
+        return g_origCreateFontA(height, width, escapement, orientation, weight, italic, underline,
+                                 strikeOut, charset, outPrecision, clipPrecision, quality,
                                  pitchAndFamily, faceName);
     }
     try {
         auto rt = GetRuntimeSnapshot();
         if (!rt || !rt->gdiValid || !faceName) {
-            return g_origCreateFontA(height, width, escapement, orientation,
-                                     weight, italic, underline, strikeOut,
-                                     charset, outPrecision, clipPrecision,
+            return g_origCreateFontA(height, width, escapement, orientation, weight, italic,
+                                     underline, strikeOut, charset, outPrecision, clipPrecision,
                                      quality, pitchAndFamily, faceName);
         }
 
         std::wstring face;
         {
             wchar_t wide[LF_FACESIZE] = {};
-            if (!MultiByteToWideChar(CP_ACP, 0, faceName, -1, wide,
-                                     LF_FACESIZE)) {
-                return g_origCreateFontA(height, width, escapement, orientation,
-                                         weight, italic, underline, strikeOut,
-                                         charset, outPrecision, clipPrecision,
+            if (!MultiByteToWideChar(CP_ACP, 0, faceName, -1, wide, LF_FACESIZE)) {
+                return g_origCreateFontA(height, width, escapement, orientation, weight, italic,
+                                         underline, strikeOut, charset, outPrecision, clipPrecision,
                                          quality, pitchAndFamily, faceName);
             }
             face = wide;
@@ -1649,66 +1569,52 @@ HFONT WINAPI CreateFontA_Hook(int height,
         int newWidth = width;
         bool changed = false;
         InternalScope scope;
-        ApplyGdiFaceDecision(*rt, face, static_cast<BYTE>(charset),
-                             IsFixedPitch(pitchAndFamily), newWeight,
-                             newHeight, newWidth, newFace, changed);
+        ApplyGdiFaceDecision(*rt, face, static_cast<BYTE>(charset), IsFixedPitch(pitchAndFamily),
+                             newWeight, newHeight, newWidth, newFace, changed);
         char ansiFace[LF_FACESIZE] = {};
-        if (!changed || (!newFace.empty() &&
-                         !ConvertGdiFaceToAnsi(newFace.c_str(), ansiFace))) {
-            return g_origCreateFontA(height, width, escapement, orientation,
-                                     weight, italic, underline, strikeOut,
-                                     charset, outPrecision, clipPrecision,
+        if (!changed || (!newFace.empty() && !ConvertGdiFaceToAnsi(newFace.c_str(), ansiFace))) {
+            return g_origCreateFontA(height, width, escapement, orientation, weight, italic,
+                                     underline, strikeOut, charset, outPrecision, clipPrecision,
                                      quality, pitchAndFamily, faceName);
         }
 
-        return g_origCreateFontA(
-            newHeight, newWidth, escapement, orientation, newWeight, italic,
-            underline, strikeOut, charset, outPrecision, clipPrecision, quality,
-            pitchAndFamily, newFace.empty() ? faceName : ansiFace);
+        return g_origCreateFontA(newHeight, newWidth, escapement, orientation, newWeight, italic,
+                                 underline, strikeOut, charset, outPrecision, clipPrecision,
+                                 quality, pitchAndFamily, newFace.empty() ? faceName : ansiFace);
     } catch (...) {
-        return g_origCreateFontA(height, width, escapement, orientation, weight,
-                                 italic, underline, strikeOut, charset,
-                                 outPrecision, clipPrecision, quality,
+        return g_origCreateFontA(height, width, escapement, orientation, weight, italic, underline,
+                                 strikeOut, charset, outPrecision, clipPrecision, quality,
                                  pitchAndFamily, faceName);
     }
 }
 
-// ---------------------------------------------------------------------------
 // DirectWrite hooks
-// ---------------------------------------------------------------------------
 
-using CreateTextFormat_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteFactory*,
-                                                       const WCHAR*,
-                                                       IDWriteFontCollection*,
-                                                       DWRITE_FONT_WEIGHT,
-                                                       DWRITE_FONT_STYLE,
-                                                       DWRITE_FONT_STRETCH,
-                                                       FLOAT,
-                                                       const WCHAR*,
-                                                       IDWriteTextFormat**);
+using CreateTextFormat_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteFactory*, const WCHAR*,
+                                                       IDWriteFontCollection*, DWRITE_FONT_WEIGHT,
+                                                       DWRITE_FONT_STYLE, DWRITE_FONT_STRETCH,
+                                                       FLOAT, const WCHAR*, IDWriteTextFormat**);
 
-using CreateTextFormat6_t =
-    HRESULT(STDMETHODCALLTYPE*)(IDWriteFactory6*,
-                                const WCHAR*,
-                                IDWriteFontCollection*,
-                                const DWRITE_FONT_AXIS_VALUE*,
-                                UINT32,
-                                FLOAT,
-                                const WCHAR*,
-                                IDWriteTextFormat3**);
+using CreateTextFormat6_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteFactory6*, const WCHAR*,
+                                                        IDWriteFontCollection*,
+                                                        const DWRITE_FONT_AXIS_VALUE*, UINT32,
+                                                        FLOAT, const WCHAR*, IDWriteTextFormat3**);
 
-using MapCharacters_t = HRESULT(STDMETHODCALLTYPE*)(
-    IDWriteFontFallback*, IDWriteTextAnalysisSource*, UINT32, UINT32,
-    IDWriteFontCollection*, const WCHAR*, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_STYLE, DWRITE_FONT_STRETCH, UINT32*, IDWriteFont**, FLOAT*);
+using MapCharacters_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteFontFallback*,
+                                                    IDWriteTextAnalysisSource*, UINT32, UINT32,
+                                                    IDWriteFontCollection*, const WCHAR*,
+                                                    DWRITE_FONT_WEIGHT, DWRITE_FONT_STYLE,
+                                                    DWRITE_FONT_STRETCH, UINT32*, IDWriteFont**,
+                                                    FLOAT*);
 
-using MapCharacters1_t = HRESULT(STDMETHODCALLTYPE*)(
-    IDWriteFontFallback1*, IDWriteTextAnalysisSource*, UINT32, UINT32,
-    IDWriteFontCollection*, const WCHAR*, const DWRITE_FONT_AXIS_VALUE*,
-    UINT32, UINT32*, FLOAT*, IDWriteFontFace5**);
+using MapCharacters1_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteFontFallback1*,
+                                                     IDWriteTextAnalysisSource*, UINT32, UINT32,
+                                                     IDWriteFontCollection*, const WCHAR*,
+                                                     const DWRITE_FONT_AXIS_VALUE*, UINT32, UINT32*,
+                                                     FLOAT*, IDWriteFontFace5**);
 
-using SetFontFamilyName_t = HRESULT(STDMETHODCALLTYPE*)(
-    IDWriteTextLayout*, const WCHAR*, DWRITE_TEXT_RANGE);
+using SetFontFamilyName_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteTextLayout*, const WCHAR*,
+                                                        DWRITE_TEXT_RANGE);
 
 CreateTextFormat_t g_origCreateTextFormat = nullptr;
 CreateTextFormat6_t g_origCreateTextFormat6 = nullptr;
@@ -1725,8 +1631,7 @@ struct DWriteReplacement {
     float scale = 1.0f;
 };
 
-DWriteReplacement SelectDWriteReplacement(std::wstring_view family,
-                                           const Runtime& rt) {
+DWriteReplacement SelectDWriteReplacement(std::wstring_view family, const Runtime& rt) {
     std::wstring lower;
     if (family.find_first_of(L",;\r\n") == std::wstring_view::npos) {
         // Most requests name one family. Skip the list split on this hot path.
@@ -1736,7 +1641,7 @@ DWriteReplacement SelectDWriteReplacement(std::wstring_view family,
         if (segments.empty()) {
             return {};
         }
-        // Keep the whole fallback list when a later entry is protected or kept.
+        // Replacing only the first family can break an icon or script fallback.
         for (size_t i = 1; i < segments.size(); i++) {
             const auto segment = ToLower(segments[i]);
             if (IsSymbolName(segment) || IsProtectedScriptName(segment)) {
@@ -1773,9 +1678,9 @@ std::atomic<bool> g_loggedDwSuccess{false};
 std::atomic<bool> g_loggedDwMapping{false};
 std::atomic<bool> g_loggedDwLayout{false};
 
-std::vector<DWRITE_FONT_AXIS_VALUE> ChooseDWriteAxes(
-    const DWRITE_FONT_AXIS_VALUE* axisValues, UINT32 axisCount,
-    int namedWeight, const Runtime& rt) {
+std::vector<DWRITE_FONT_AXIS_VALUE> ChooseDWriteAxes(const DWRITE_FONT_AXIS_VALUE* axisValues,
+                                                     UINT32 axisCount, int namedWeight,
+                                                     const Runtime& rt) {
     std::vector<DWRITE_FONT_AXIS_VALUE> axes;
     if (axisCount) {
         axes.assign(axisValues, axisValues + axisCount);
@@ -1787,8 +1692,9 @@ std::vector<DWRITE_FONT_AXIS_VALUE> ChooseDWriteAxes(
         return axis.axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT;
     });
     if (weightAxis == axes.end()) {
-        axes.push_back({DWRITE_FONT_AXIS_TAG_WEIGHT, static_cast<float>(
-                            ChooseDWriteWeight(DWRITE_FONT_WEIGHT_NORMAL, namedWeight, rt))});
+        axes.push_back(
+            {DWRITE_FONT_AXIS_TAG_WEIGHT,
+             static_cast<float>(ChooseDWriteWeight(DWRITE_FONT_WEIGHT_NORMAL, namedWeight, rt))});
     } else {
         if (namedWeight && (weightAxis->value == 0.0f || weightAxis->value == 400.0f)) {
             weightAxis->value = static_cast<float>(namedWeight);
@@ -1802,12 +1708,11 @@ std::vector<DWRITE_FONT_AXIS_VALUE> ChooseDWriteAxes(
 }
 
 IDWriteFontCollection* SelectDWriteCollection(IDWriteFontCollection* collection,
-                                             const wchar_t* family) {
+                                              const wchar_t* family) {
     if (collection) {
         UINT32 index = 0;
         BOOL exists = FALSE;
-        if (SUCCEEDED(collection->FindFamilyName(family, &index, &exists)) &&
-            exists) {
+        if (SUCCEEDED(collection->FindFamilyName(family, &index, &exists)) && exists) {
             return collection;
         }
     }
@@ -1816,118 +1721,102 @@ IDWriteFontCollection* SelectDWriteCollection(IDWriteFontCollection* collection,
     return nullptr;
 }
 
-HRESULT STDMETHODCALLTYPE
-CreateTextFormat_Hook(IDWriteFactory* self,
-                      const WCHAR* familyName,
-                      IDWriteFontCollection* collection,
-                      DWRITE_FONT_WEIGHT weight,
-                      DWRITE_FONT_STYLE style,
-                      DWRITE_FONT_STRETCH stretch,
-                      FLOAT size,
-                      const WCHAR* locale,
-                      IDWriteTextFormat** textFormat) {
+HRESULT STDMETHODCALLTYPE CreateTextFormat_Hook(IDWriteFactory* self, const WCHAR* familyName,
+                                                IDWriteFontCollection* collection,
+                                                DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style,
+                                                DWRITE_FONT_STRETCH stretch, FLOAT size,
+                                                const WCHAR* locale,
+                                                IDWriteTextFormat** textFormat) {
     if (t_internal || !familyName) {
-        return g_origCreateTextFormat(self, familyName, collection, weight,
-                                      style, stretch, size, locale, textFormat);
+        return g_origCreateTextFormat(self, familyName, collection, weight, style, stretch, size,
+                                      locale, textFormat);
     }
     try {
         auto rt = GetDirectWriteRuntime(familyName);
         const auto [font, namedWeight, scale] =
             rt ? SelectDWriteReplacement(familyName, *rt) : DWriteReplacement{};
         if (!font) {
-            return g_origCreateTextFormat(self, familyName, collection, weight,
-                                          style, stretch, size, locale,
-                                          textFormat);
+            return g_origCreateTextFormat(self, familyName, collection, weight, style, stretch,
+                                          size, locale, textFormat);
         }
 
         InternalScope scope;
         DWRITE_FONT_WEIGHT newWeight = ChooseDWriteWeight(weight, namedWeight, *rt);
-        auto* targetCollection =
-            SelectDWriteCollection(collection, font->dwFamily.c_str());
-        HRESULT hr = g_origCreateTextFormat(self, font->dwFamily.c_str(),
-                                            targetCollection, newWeight, style,
-                                            stretch, size * scale, locale, textFormat);
+        auto* targetCollection = SelectDWriteCollection(collection, font->dwFamily.c_str());
+        HRESULT hr =
+            g_origCreateTextFormat(self, font->dwFamily.c_str(), targetCollection, newWeight, style,
+                                   stretch, size * scale, locale, textFormat);
         if (SUCCEEDED(hr)) {
             if (!g_loggedDwSuccess) {
                 g_loggedDwSuccess = true;
                 Wh_Log(L"DirectWrite created a format for '%s' as '%s' (weight %d -> %d)",
-                       familyName, font->dwFamily.c_str(),
-                       static_cast<int>(weight), static_cast<int>(newWeight));
+                       familyName, font->dwFamily.c_str(), static_cast<int>(weight),
+                       static_cast<int>(newWeight));
             }
             return hr;
         }
 
         // Keep the caller's original format if creating the substitute fails.
-        HRESULT retryHr =
-            g_origCreateTextFormat(self, familyName, collection, weight, style,
-                                   stretch, size, locale, textFormat);
+        HRESULT retryHr = g_origCreateTextFormat(self, familyName, collection, weight, style,
+                                                 stretch, size, locale, textFormat);
         if (SUCCEEDED(retryHr)) {
-            Wh_Log(L"DirectWrite fallback to original family '%s' (hr=0x%08X)",
-                   familyName, static_cast<unsigned>(hr));
+            Wh_Log(L"DirectWrite fallback to original family '%s' (hr=0x%08X)", familyName,
+                   static_cast<unsigned>(hr));
             return retryHr;
         }
         return hr;
     } catch (...) {
-        return g_origCreateTextFormat(self, familyName, collection, weight,
-                                      style, stretch, size, locale, textFormat);
+        return g_origCreateTextFormat(self, familyName, collection, weight, style, stretch, size,
+                                      locale, textFormat);
     }
 }
 
-HRESULT STDMETHODCALLTYPE
-CreateTextFormat6_Hook(IDWriteFactory6* self,
-                       const WCHAR* familyName,
-                       IDWriteFontCollection* collection,
-                       const DWRITE_FONT_AXIS_VALUE* axisValues,
-                       UINT32 axisCount,
-                       FLOAT size,
-                       const WCHAR* locale,
-                       IDWriteTextFormat3** textFormat) {
+HRESULT STDMETHODCALLTYPE CreateTextFormat6_Hook(IDWriteFactory6* self, const WCHAR* familyName,
+                                                 IDWriteFontCollection* collection,
+                                                 const DWRITE_FONT_AXIS_VALUE* axisValues,
+                                                 UINT32 axisCount, FLOAT size, const WCHAR* locale,
+                                                 IDWriteTextFormat3** textFormat) {
     if (t_internal || !familyName || (axisCount && !axisValues)) {
-        return g_origCreateTextFormat6(self, familyName, collection, axisValues,
-                                       axisCount, size, locale, textFormat);
+        return g_origCreateTextFormat6(self, familyName, collection, axisValues, axisCount, size,
+                                       locale, textFormat);
     }
     try {
         auto rt = GetDirectWriteRuntime(familyName);
         const auto [font, namedWeight, scale] =
             rt ? SelectDWriteReplacement(familyName, *rt) : DWriteReplacement{};
         if (!font) {
-            return g_origCreateTextFormat6(self, familyName, collection,
-                                           axisValues, axisCount, size, locale,
-                                           textFormat);
+            return g_origCreateTextFormat6(self, familyName, collection, axisValues, axisCount,
+                                           size, locale, textFormat);
         }
 
         InternalScope scope;
         auto axes = ChooseDWriteAxes(axisValues, axisCount, namedWeight, *rt);
 
-        auto* targetCollection =
-            SelectDWriteCollection(collection, font->dwFamily.c_str());
-        HRESULT hr = g_origCreateTextFormat6(
-            self, font->dwFamily.c_str(), targetCollection, axes.data(),
-            static_cast<UINT32>(axes.size()), size * scale, locale, textFormat);
+        auto* targetCollection = SelectDWriteCollection(collection, font->dwFamily.c_str());
+        HRESULT hr = g_origCreateTextFormat6(self, font->dwFamily.c_str(), targetCollection,
+                                             axes.data(), static_cast<UINT32>(axes.size()),
+                                             size * scale, locale, textFormat);
         if (SUCCEEDED(hr)) {
             return hr;
         }
 
-        HRESULT retryHr =
-            g_origCreateTextFormat6(self, familyName, collection, axisValues,
-                                    axisCount, size, locale, textFormat);
+        HRESULT retryHr = g_origCreateTextFormat6(self, familyName, collection, axisValues,
+                                                  axisCount, size, locale, textFormat);
         if (SUCCEEDED(retryHr)) {
-            Wh_Log(L"DirectWrite6 fallback to original family '%s'",
-                   familyName);
+            Wh_Log(L"DirectWrite6 fallback to original family '%s'", familyName);
             return retryHr;
         }
         return hr;
     } catch (...) {
-        return g_origCreateTextFormat6(self, familyName, collection, axisValues,
-                                       axisCount, size, locale, textFormat);
+        return g_origCreateTextFormat6(self, familyName, collection, axisValues, axisCount, size,
+                                       locale, textFormat);
     }
 }
 
 // XAML can create a default text format, then select the face for each
 // actual text run through font fallback without using the format's family.
 IDWriteFontCollection* GetMappingCollection(IDWriteFontCollection* collection,
-                                            const ReplacementFont& font,
-                                            const Runtime& rt) {
+                                            const ReplacementFont& font, const Runtime& rt) {
     if (auto* result = SelectDWriteCollection(collection, font.dwFamily.c_str())) {
         return result;
     }
@@ -1936,17 +1825,18 @@ IDWriteFontCollection* GetMappingCollection(IDWriteFontCollection* collection,
 
 void LogMappedFamily(PCWSTR family, const std::wstring& mappedFamily) {
     if (!g_loggedDwMapping.exchange(true, std::memory_order_relaxed)) {
-        Wh_Log(L"DirectWrite selected '%s' to render text requested in '%s'",
-               mappedFamily.c_str(), family);
+        Wh_Log(L"DirectWrite selected '%s' to render text requested in '%s'", mappedFamily.c_str(),
+               family);
     }
 }
 
-HRESULT STDMETHODCALLTYPE MapCharacters_Hook(
-    IDWriteFontFallback* self, IDWriteTextAnalysisSource* source,
-    UINT32 position, UINT32 length, IDWriteFontCollection* collection,
-    const WCHAR* family, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style,
-    DWRITE_FONT_STRETCH stretch, UINT32* mappedLength, IDWriteFont** mappedFont,
-    FLOAT* scale) {
+HRESULT STDMETHODCALLTYPE MapCharacters_Hook(IDWriteFontFallback* self,
+                                             IDWriteTextAnalysisSource* source, UINT32 position,
+                                             UINT32 length, IDWriteFontCollection* collection,
+                                             const WCHAR* family, DWRITE_FONT_WEIGHT weight,
+                                             DWRITE_FONT_STYLE style, DWRITE_FONT_STRETCH stretch,
+                                             UINT32* mappedLength, IDWriteFont** mappedFont,
+                                             FLOAT* scale) {
     try {
         auto rt = GetDirectWriteRuntime(family);
         const auto [font, namedWeight, sizeScale] =
@@ -1957,12 +1847,11 @@ HRESULT STDMETHODCALLTYPE MapCharacters_Hook(
             ComPtr<IDWriteFont> candidate;
             UINT32 candidateLength = 0;
             FLOAT candidateScale = 1.0f;
-            if (target && SUCCEEDED(g_origMapCharacters(
-                              self, source, position, length, target,
-                              font->dwFamily.c_str(),
-                              ChooseDWriteWeight(weight, namedWeight, *rt),
-                              style, stretch, &candidateLength,
-                              candidate.GetAddressOf(), &candidateScale)) &&
+            if (target &&
+                SUCCEEDED(g_origMapCharacters(
+                    self, source, position, length, target, font->dwFamily.c_str(),
+                    ChooseDWriteWeight(weight, namedWeight, *rt), style, stretch, &candidateLength,
+                    candidate.GetAddressOf(), &candidateScale)) &&
                 candidate && candidateLength) {
                 ComPtr<IDWriteFontFamily> actual;
                 if (SUCCEEDED(candidate->GetFontFamily(actual.GetAddressOf()))) {
@@ -1982,34 +1871,33 @@ HRESULT STDMETHODCALLTYPE MapCharacters_Hook(
     } catch (...) {
         // Preserve the original mapping if the substitute is unavailable.
     }
-    return g_origMapCharacters(self, source, position, length, collection,
-                                family, weight, style, stretch, mappedLength,
-                                mappedFont, scale);
+    return g_origMapCharacters(self, source, position, length, collection, family, weight, style,
+                               stretch, mappedLength, mappedFont, scale);
 }
 
-HRESULT STDMETHODCALLTYPE MapCharacters1_Hook(
-    IDWriteFontFallback1* self, IDWriteTextAnalysisSource* source,
-    UINT32 position, UINT32 length, IDWriteFontCollection* collection,
-    const WCHAR* family, const DWRITE_FONT_AXIS_VALUE* axisValues,
-    UINT32 axisCount, UINT32* mappedLength, FLOAT* scale,
-    IDWriteFontFace5** mappedFace) {
+HRESULT STDMETHODCALLTYPE MapCharacters1_Hook(IDWriteFontFallback1* self,
+                                              IDWriteTextAnalysisSource* source, UINT32 position,
+                                              UINT32 length, IDWriteFontCollection* collection,
+                                              const WCHAR* family,
+                                              const DWRITE_FONT_AXIS_VALUE* axisValues,
+                                              UINT32 axisCount, UINT32* mappedLength, FLOAT* scale,
+                                              IDWriteFontFace5** mappedFace) {
     try {
         auto rt = GetDirectWriteRuntime(family);
         const auto [font, namedWeight, sizeScale] =
             rt ? SelectDWriteReplacement(family, *rt) : DWriteReplacement{};
-        if (font && length && (!axisCount || axisValues) && mappedLength &&
-            mappedFace && scale) {
+        if (font && length && (!axisCount || axisValues) && mappedLength && mappedFace && scale) {
             InternalScope scope;
             auto* target = GetMappingCollection(collection, *font, *rt);
             auto axes = ChooseDWriteAxes(axisValues, axisCount, namedWeight, *rt);
             ComPtr<IDWriteFontFace5> candidate;
             UINT32 candidateLength = 0;
             FLOAT candidateScale = 1.0f;
-            if (target && SUCCEEDED(g_origMapCharacters1(
-                              self, source, position, length, target,
-                              font->dwFamily.c_str(), axes.data(),
-                              static_cast<UINT32>(axes.size()), &candidateLength,
-                              &candidateScale, candidate.GetAddressOf())) &&
+            if (target &&
+                SUCCEEDED(g_origMapCharacters1(self, source, position, length, target,
+                                               font->dwFamily.c_str(), axes.data(),
+                                               static_cast<UINT32>(axes.size()), &candidateLength,
+                                               &candidateScale, candidate.GetAddressOf())) &&
                 candidate && candidateLength) {
                 ComPtr<IDWriteLocalizedStrings> names;
                 if (SUCCEEDED(candidate->GetFamilyNames(names.GetAddressOf()))) {
@@ -2029,15 +1917,14 @@ HRESULT STDMETHODCALLTYPE MapCharacters1_Hook(
     } catch (...) {
         // Preserve the original mapping if the substitute is unavailable.
     }
-    return g_origMapCharacters1(self, source, position, length, collection,
-                                 family, axisValues, axisCount, mappedLength,
-                                 scale, mappedFace);
+    return g_origMapCharacters1(self, source, position, length, collection, family, axisValues,
+                                axisCount, mappedLength, scale, mappedFace);
 }
 
 // Applies the implied weight of a named source and the configured weight to
 // each weight run in the range, using the same rules as text formats.
-void ApplyLayoutWeight(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range,
-                       int namedWeight, const Runtime& rt) {
+void ApplyLayoutWeight(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range, int namedWeight,
+                       const Runtime& rt) {
     if (!rt.settings.directWrite.style.weight && (!namedWeight || namedWeight == FW_NORMAL)) {
         return;
     }
@@ -2055,8 +1942,7 @@ void ApplyLayoutWeight(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range,
         }
         const auto weight = ChooseDWriteWeight(current, namedWeight, rt);
         if (weight != current &&
-            FAILED(layout->SetFontWeight(
-                weight, {start, static_cast<UINT32>(next - position)}))) {
+            FAILED(layout->SetFontWeight(weight, {start, static_cast<UINT32>(next - position)}))) {
             return;
         }
         position = next;
@@ -2070,10 +1956,8 @@ struct LayoutSizeRun {
 
 // Returns the scaled size of each run in the range whose family isn't
 // already a replacement. Read before the family changes.
-std::vector<LayoutSizeRun> CollectLayoutSizes(IDWriteTextLayout* layout,
-                                              DWRITE_TEXT_RANGE range,
-                                              const ReplacementFont& font,
-                                              float scale) {
+std::vector<LayoutSizeRun> CollectLayoutSizes(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range,
+                                              const ReplacementFont& font, float scale) {
     std::vector<LayoutSizeRun> runs;
     if (scale == 1.0f) {
         return runs;
@@ -2095,8 +1979,7 @@ std::vector<LayoutSizeRun> CollectLayoutSizes(IDWriteTextLayout* layout,
             return {};
         }
         name.resize(nameLength);
-        UINT64 next = std::min({end,
-                                static_cast<UINT64>(sizeRun.startPosition) + sizeRun.length,
+        UINT64 next = std::min({end, static_cast<UINT64>(sizeRun.startPosition) + sizeRun.length,
                                 static_cast<UINT64>(familyRun.startPosition) + familyRun.length});
         if (next <= position) {
             return {};
@@ -2109,8 +1992,8 @@ std::vector<LayoutSizeRun> CollectLayoutSizes(IDWriteTextLayout* layout,
     return runs;
 }
 
-HRESULT STDMETHODCALLTYPE SetFontFamilyName_Hook(
-    IDWriteTextLayout* self, const WCHAR* family, DWRITE_TEXT_RANGE range) {
+HRESULT STDMETHODCALLTYPE SetFontFamilyName_Hook(IDWriteTextLayout* self, const WCHAR* family,
+                                                 DWRITE_TEXT_RANGE range) {
     try {
         auto rt = GetDirectWriteRuntime(family);
         const auto [font, namedWeight, scale] =
@@ -2123,14 +2006,13 @@ HRESULT STDMETHODCALLTYPE SetFontFamilyName_Hook(
             while (position < end && position < UINT32_MAX) {
                 ComPtr<IDWriteFontCollection> collection;
                 DWRITE_TEXT_RANGE collectionRange{};
-                if (FAILED(self->GetFontCollection(
-                        static_cast<UINT32>(position), collection.GetAddressOf(),
-                        &collectionRange)) ||
+                if (FAILED(self->GetFontCollection(static_cast<UINT32>(position),
+                                                   collection.GetAddressOf(), &collectionRange)) ||
                     !SelectDWriteCollection(collection.Get(), font->dwFamily.c_str())) {
                     break;
                 }
-                UINT64 next = static_cast<UINT64>(collectionRange.startPosition) +
-                              collectionRange.length;
+                UINT64 next =
+                    static_cast<UINT64>(collectionRange.startPosition) + collectionRange.length;
                 if (next <= position) {
                     break;
                 }
@@ -2146,8 +2028,8 @@ HRESULT STDMETHODCALLTYPE SetFontFamilyName_Hook(
                     }
                     ApplyLayoutWeight(self, range, namedWeight, *rt);
                     if (!g_loggedDwLayout.exchange(true, std::memory_order_relaxed)) {
-                        Wh_Log(L"DirectWrite set a layout range from '%s' to '%s'",
-                               family, font->dwFamily.c_str());
+                        Wh_Log(L"DirectWrite set a layout range from '%s' to '%s'", family,
+                               font->dwFamily.c_str());
                     }
                     return hr;
                 }
@@ -2159,15 +2041,10 @@ HRESULT STDMETHODCALLTYPE SetFontFamilyName_Hook(
     return g_origSetFontFamilyName(self, family, range);
 }
 
-// ---------------------------------------------------------------------------
-// Hook installation
-// ---------------------------------------------------------------------------
+// Hook registration helpers
 
 template <typename T>
-bool InstallFunctionHook(HMODULE module,
-                         const char* name,
-                         T hook,
-                         T* original) {
+bool InstallFunctionHook(HMODULE module, const char* name, T hook, T* original) {
     if (!module || !name || !hook || !original) {
         return false;
     }
@@ -2200,48 +2077,62 @@ bool InstallVtableHook(void** vtable, size_t index, T hook, T* original) {
     return true;
 }
 
+// Explorer uses separate hooks to preserve the original layout and glyph runs.
 namespace explorer_gdi {
 namespace policy {
-bool protectedFace(const wchar_t* face, BYTE charset = DEFAULT_CHARSET) {
-    if (charset == SYMBOL_CHARSET) return true;
+bool IsProtectedFace(const wchar_t* face, BYTE charset = DEFAULT_CHARSET) {
+    if (charset == SYMBOL_CHARSET) {
+        return true;
+    }
     std::wstring name = face ? face : L"";
     std::transform(name.begin(), name.end(), name.begin(), towlower);
-    for (const auto* word : {L"symbol", L"icons", L"mdl2", L"emoji", L"wingdings", L"webdings", L"marlett", L"fontawesome", L"font awesome"}) {
-        if (name.find(word) != std::wstring::npos) return true;
+    for (const auto* word : {L"symbol", L"icons", L"mdl2", L"emoji", L"wingdings", L"webdings",
+                             L"marlett", L"fontawesome", L"font awesome"}) {
+        if (name.find(word) != std::wstring::npos) {
+            return true;
+        }
     }
     return false;
 }
 
-bool protectedText(const wchar_t* text, UINT length) {
-    if (!text) return true;
+bool IsProtectedText(const wchar_t* text, UINT length) {
+    if (!text) {
+        return true;
+    }
     for (UINT i = 0; i < length; ++i) {
         unsigned c = text[i];
         // PUA and surrogate pairs can encode shell icons, emoji or scripts.
-        // Keep the complete original run rather than interpreting glyph IDs.
-        if ((c >= 0xE000 && c <= 0xF8FF) || (c >= 0xD800 && c <= 0xDFFF)) return true;
+        // Keep the complete run in the original font.
+        if ((c >= 0xE000 && c <= 0xF8FF) || (c >= 0xD800 && c <= 0xDFFF)) {
+            return true;
+        }
     }
     return false;
 }
-UINT textLength(const wchar_t* text, int length) {
+
+UINT TextLength(const wchar_t* text, int length) {
     return !text ? 0 : length < 0 ? static_cast<UINT>(wcslen(text)) : static_cast<UINT>(length);
 }
 // GDI draws these format controls as nothing when a face lacks them, so they
 // must not force a fallback. Explorer wraps every formatted date in U+200E.
-bool invisibleControl(unsigned c) {
-    return c < L' ' || c == 0x061C || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) ||
-           (c >= 0x2061 && c <= 0x2064) || (c >= 0x206A && c <= 0x206F) || (c >= 0xFE00 && c <= 0xFE0F) ||
-           c == 0xFEFF;
+bool IsInvisibleControl(unsigned c) {
+    return c < L' ' || c == 0x061C || (c >= 0x200B && c <= 0x200F) ||
+           (c >= 0x202A && c <= 0x202E) || (c >= 0x2061 && c <= 0x2064) ||
+           (c >= 0x206A && c <= 0x206F) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF;
 }
-int nameWeight(const wchar_t* face) {
+
+int FaceNameWeight(const wchar_t* face) {
     std::wstring name = face ? face : L"";
     std::transform(name.begin(), name.end(), name.begin(), towlower);
     // Longer names first, so " semibold" is not read as " bold".
     const std::pair<const wchar_t*, int> suffixes[] = {
         {L" extrabold", 800}, {L" ultrabold", 800}, {L" semibold", 600}, {L" demibold", 600},
-        {L" black", 900}, {L" heavy", 900}, {L" bold", 700}, {L" medium", 500}};
+        {L" black", 900},     {L" heavy", 900},     {L" bold", 700},     {L" medium", 500}};
     for (const auto& [suffix, weight] : suffixes) {
         size_t size = wcslen(suffix);
-        if (name.size() > size && name.compare(name.size() - size, size, suffix) == 0) return weight;
+        if (name.size() > size && name.compare(name.size() - size, size, suffix) == 0) {
+            return weight;
+        }
     }
     return 0;
 }
@@ -2249,137 +2140,175 @@ int nameWeight(const wchar_t* face) {
 // Round the original height by the fit scale, keeping its sign so a
 // character-cell height stays a character-cell height and a cell of at
 // least one pixel remains.
-LONG fitHeight(LONG height, double scale) {
-    if (!height) return height;
+LONG FitHeight(LONG height, double scale) {
+    if (!height) {
+        return height;
+    }
     LONG scaled = static_cast<LONG>(std::lround(std::fabs(static_cast<double>(height)) * scale));
-    if (scaled < 1) scaled = 1;
+    if (scaled < 1) {
+        scaled = 1;
+    }
     return height < 0 ? -scaled : scaled;
 }
-}
+}  // namespace policy
 
-// Text size. Each font is scaled once, where it is created, so Explorer
-// measures and lays out with the new size. The caller's height already holds
-// the monitor's DPI and the text's role, so it is scaled rather than replaced.
+// Scale once at creation so measurements and drawing agree at the current DPI.
 namespace sizing {
-int percentage() {
-    if (t_internal) return 100;
-    auto rt = GetRuntimeSnapshot();
-    if (!rt || !rt->settings.explorer || !rt->gdiValid)
+int ScalePercent() {
+    if (t_internal) {
         return 100;
+    }
+    auto rt = GetRuntimeSnapshot();
+    if (!rt || !rt->settings.explorer || !rt->gdiValid) {
+        return 100;
+    }
     return rt->settings.gdi.style.scale;
 }
 
 // Above zero inside a creation hook, so a nested CreateFont* call, and the
 // replacement fonts FontScope builds from already scaled fonts, pass through.
-thread_local int depth = 0;
-struct Guard {
-    Guard() { ++depth; }
-    ~Guard() { --depth; }
-    Guard(const Guard&) = delete;
-    Guard& operator=(const Guard&) = delete;
+thread_local int t_creationDepth = 0;
+struct FontCreationGuard {
+    FontCreationGuard() {
+        ++t_creationDepth;
+    }
+    ~FontCreationGuard() {
+        --t_creationDepth;
+    }
+    FontCreationGuard(const FontCreationGuard&) = delete;
+    FontCreationGuard& operator=(const FontCreationGuard&) = delete;
 };
 
-struct Original {
+struct OriginalSize {
     LONG height;
     LONG width;
 };
 // Fonts this mod scaled, with the size the caller asked for. GetObjectW
 // reports that size, so a font derived from a read-back is scaled once, not
 // twice. Handles leave the map in DeleteObject.
-SRWLOCK lock = SRWLOCK_INIT;
-std::unordered_map<HFONT, Original> scaled;
+SRWLOCK g_sizesLock = SRWLOCK_INIT;
+std::unordered_map<HFONT, OriginalSize> g_originalSizes;
 
-decltype(&GetObjectW) getObjectOriginal;
-decltype(&DeleteObject) deleteObjectOriginal;
-decltype(&CreateFontIndirectW) createIndirectOriginal;
-decltype(&CreateFontIndirectExW) createIndirectExOriginal;
-decltype(&CreateFontW) createOriginal;
+decltype(&GetObjectW) g_origGetObjectW;
+decltype(&DeleteObject) g_origDeleteObject;
+decltype(&CreateFontIndirectW) g_origCreateFontIndirectW;
+decltype(&CreateFontIndirectExW) g_origCreateFontIndirectExW;
+decltype(&CreateFontW) g_origCreateFontW;
 
-// The font as GDI holds it, past the GetObjectW hook.
-int realObject(HGDIOBJ object, int size, LPVOID buffer) {
-    return getObjectOriginal ? getObjectOriginal(object, size, buffer) : GetObjectW(object, size, buffer);
+// Bypass the size reported to callers when measuring a scaled font.
+int GetActualObject(HGDIOBJ object, int size, LPVOID buffer) {
+    return g_origGetObjectW ? g_origGetObjectW(object, size, buffer)
+                            : GetObjectW(object, size, buffer);
 }
 
-bool wanted(const LOGFONTW& font, int p) {
-    return p != 100 && depth == 0 && font.lfHeight != 0 && font.lfFaceName[0] != L'@' &&
-           !policy::protectedFace(font.lfFaceName, font.lfCharSet);
-}
-void apply(LOGFONTW& font, int p) {
-    font.lfHeight = MulDiv(font.lfHeight, p, 100);
-    font.lfWidth = MulDiv(font.lfWidth, p, 100);
-}
-void remember(HFONT font, const LOGFONTW& requested) {
-    if (!font) return;
-    AcquireSRWLockExclusive(&lock);
-    scaled[font] = {requested.lfHeight, requested.lfWidth};
-    ReleaseSRWLockExclusive(&lock);
+bool ShouldScale(const LOGFONTW& font, int percent) {
+    return percent != 100 && t_creationDepth == 0 && font.lfHeight != 0 &&
+           font.lfFaceName[0] != L'@' && !policy::IsProtectedFace(font.lfFaceName, font.lfCharSet);
 }
 
-HFONT WINAPI createIndirectHook(const LOGFONTW* font) {
-    const int p = percentage();
-    if (!font || !wanted(*font, p)) return createIndirectOriginal(font);
-    Guard guard;
+void ScaleDimensions(LOGFONTW& font, int percent) {
+    font.lfHeight = MulDiv(font.lfHeight, percent, 100);
+    font.lfWidth = MulDiv(font.lfWidth, percent, 100);
+}
+
+void RememberOriginalSize(HFONT font, const LOGFONTW& requested) {
+    if (!font) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_sizesLock);
+    try {
+        g_originalSizes[font] = {requested.lfHeight, requested.lfWidth};
+    } catch (...) {
+        // A failed allocation must not strand the lock inside a GDI callback.
+    }
+    ReleaseSRWLockExclusive(&g_sizesLock);
+}
+
+HFONT WINAPI CreateFontIndirectW_Hook(const LOGFONTW* font) {
+    const int percent = ScalePercent();
+    if (!font || !ShouldScale(*font, percent)) {
+        return g_origCreateFontIndirectW(font);
+    }
+    FontCreationGuard guard;
     LOGFONTW copy = *font;
-    apply(copy, p);
-    HFONT result = createIndirectOriginal(&copy);
-    remember(result, *font);
+    ScaleDimensions(copy, percent);
+    HFONT result = g_origCreateFontIndirectW(&copy);
+    RememberOriginalSize(result, *font);
     return result;
 }
-HFONT WINAPI createIndirectExHook(const ENUMLOGFONTEXDVW* font) {
-    const int p = percentage();
-    if (!font || !wanted(font->elfEnumLogfontEx.elfLogFont, p)) return createIndirectExOriginal(font);
+
+HFONT WINAPI CreateFontIndirectExW_Hook(const ENUMLOGFONTEXDVW* font) {
+    const int percent = ScalePercent();
+    if (!font || !ShouldScale(font->elfEnumLogfontEx.elfLogFont, percent)) {
+        return g_origCreateFontIndirectExW(font);
+    }
     // GDI reads only dvNumAxes design values, so the caller's buffer may end there.
     const DWORD axes = font->elfDesignVector.dvNumAxes;
-    if (axes > MM_MAX_NUMAXES) return createIndirectExOriginal(font);
-    Guard guard;
+    if (axes > MM_MAX_NUMAXES) {
+        return g_origCreateFontIndirectExW(font);
+    }
+    FontCreationGuard guard;
     ENUMLOGFONTEXDVW copy{};
-    memcpy(&copy, font, offsetof(ENUMLOGFONTEXDVW, elfDesignVector) + offsetof(DESIGNVECTOR, dvValues) + axes * sizeof(LONG));
-    apply(copy.elfEnumLogfontEx.elfLogFont, p);
-    HFONT result = createIndirectExOriginal(&copy);
-    remember(result, font->elfEnumLogfontEx.elfLogFont);
+    memcpy(&copy, font,
+           offsetof(ENUMLOGFONTEXDVW, elfDesignVector) + offsetof(DESIGNVECTOR, dvValues) +
+               axes * sizeof(LONG));
+    ScaleDimensions(copy.elfEnumLogfontEx.elfLogFont, percent);
+    HFONT result = g_origCreateFontIndirectExW(&copy);
+    RememberOriginalSize(result, font->elfEnumLogfontEx.elfLogFont);
     return result;
 }
-HFONT WINAPI createHook(int height, int width, int escapement, int orientation, int weight, DWORD italic,
-                        DWORD underline, DWORD strikeOut, DWORD charset, DWORD precision, DWORD clip,
-                        DWORD quality, DWORD pitch, LPCWSTR face) {
+
+HFONT WINAPI CreateFontW_Hook(int height, int width, int escapement, int orientation, int weight,
+                              DWORD italic, DWORD underline, DWORD strikeOut, DWORD charset,
+                              DWORD precision, DWORD clip, DWORD quality, DWORD pitch,
+                              LPCWSTR face) {
     LOGFONTW requested{};
     requested.lfHeight = height;
     requested.lfWidth = width;
     requested.lfCharSet = static_cast<BYTE>(charset);
-    if (face) wcsncpy_s(requested.lfFaceName, face, _TRUNCATE);
-    const int p = percentage();
-    if (!wanted(requested, p))
-        return createOriginal(height, width, escapement, orientation, weight, italic, underline, strikeOut,
-                              charset, precision, clip, quality, pitch, face);
-    Guard guard;
+    if (face) {
+        wcsncpy_s(requested.lfFaceName, face, _TRUNCATE);
+    }
+    const int percent = ScalePercent();
+    if (!ShouldScale(requested, percent)) {
+        return g_origCreateFontW(height, width, escapement, orientation, weight, italic, underline,
+                                 strikeOut, charset, precision, clip, quality, pitch, face);
+    }
+    FontCreationGuard guard;
     LOGFONTW copy = requested;
-    apply(copy, p);
-    HFONT result = createOriginal(copy.lfHeight, copy.lfWidth, escapement, orientation, weight, italic, underline,
-                                  strikeOut, charset, precision, clip, quality, pitch, face);
-    remember(result, requested);
+    ScaleDimensions(copy, percent);
+    HFONT result =
+        g_origCreateFontW(copy.lfHeight, copy.lfWidth, escapement, orientation, weight, italic,
+                          underline, strikeOut, charset, precision, clip, quality, pitch, face);
+    RememberOriginalSize(result, requested);
     return result;
 }
-int WINAPI getObjectHook(HANDLE object, int size, LPVOID buffer) {
-    const int result = getObjectOriginal(object, size, buffer);
-    if (!buffer || result < static_cast<int>(sizeof(LOGFONTW)) || GetObjectType(object) != OBJ_FONT) return result;
-    AcquireSRWLockShared(&lock);
-    if (auto it = scaled.find(static_cast<HFONT>(object)); it != scaled.end()) {
+
+int WINAPI GetObjectW_Hook(HANDLE object, int size, LPVOID buffer) {
+    const int result = g_origGetObjectW(object, size, buffer);
+    if (!buffer || result < static_cast<int>(sizeof(LOGFONTW)) ||
+        GetObjectType(object) != OBJ_FONT) {
+        return result;
+    }
+    AcquireSRWLockShared(&g_sizesLock);
+    if (auto it = g_originalSizes.find(static_cast<HFONT>(object)); it != g_originalSizes.end()) {
         auto* font = static_cast<LOGFONTW*>(buffer);
         font->lfHeight = it->second.height;
         font->lfWidth = it->second.width;
     }
-    ReleaseSRWLockShared(&lock);
+    ReleaseSRWLockShared(&g_sizesLock);
     return result;
 }
-BOOL WINAPI deleteObjectHook(HGDIOBJ object) {
+
+BOOL WINAPI DeleteObject_Hook(HGDIOBJ object) {
     if (object && GetObjectType(object) == OBJ_FONT) {
-        AcquireSRWLockExclusive(&lock);
-        scaled.erase(static_cast<HFONT>(object));
-        ReleaseSRWLockExclusive(&lock);
+        AcquireSRWLockExclusive(&g_sizesLock);
+        g_originalSizes.erase(static_cast<HFONT>(object));
+        ReleaseSRWLockExclusive(&g_sizesLock);
     }
-    return deleteObjectOriginal(object);
+    return g_origDeleteObject(object);
 }
-}
+}  // namespace sizing
 
 // Scope the selected font to one call. Restoring it before DeleteObject is
 // required even for DT_CALCRECT, nested drawing calls and failed draws.
@@ -2392,31 +2321,47 @@ class FontScope {
     double scale = 1.0;
     LONG naturalWidth = 0;
 
-    HFONT build() const {
+    HFONT CreateReplacement() const {
         LOGFONTW scaled = font;
-        scaled.lfHeight = policy::fitHeight(font.lfHeight, scale);
-        // The source font already has the text size; do not scale it again.
-        sizing::Guard guard;
+        scaled.lfHeight = policy::FitHeight(font.lfHeight, scale);
+        // Creation hooks must not rescale a replacement derived from a scaled font.
+        sizing::FontCreationGuard guard;
         return CreateFontIndirectW(&scaled);
     }
+
 public:
     FontScope(HDC hdc, const wchar_t* text, UINT length, bool glyphIndices = false) {
-        if (!hdc || glyphIndices || t_internal || !length || policy::protectedText(text, length)) return;
+        if (!hdc || glyphIndices || t_internal || !length ||
+            policy::IsProtectedText(text, length)) {
+            return;
+        }
         auto rt = GetRuntimeSnapshot();
-        if (!rt || !rt->settings.explorer || !rt->gdiValid) return;
+        if (!rt || !rt->settings.explorer || !rt->gdiValid) {
+            return;
+        }
         LOGFONTW current{};
-        // The real height, text size included, so the target face matches it.
-        if (sizing::realObject(GetCurrentObject(hdc, OBJ_FONT), sizeof(current), &current) != sizeof(current)) return;
+        if (sizing::GetActualObject(GetCurrentObject(hdc, OBJ_FONT), sizeof(current), &current) !=
+            sizeof(current)) {
+            return;
+        }
         // '@' faces are vertical CJK layouts; a horizontal face would rotate them.
-        if (current.lfFaceName[0] == L'@' || policy::protectedFace(current.lfFaceName, current.lfCharSet)) return;
+        if (current.lfFaceName[0] == L'@' ||
+            policy::IsProtectedFace(current.lfFaceName, current.lfCharSet)) {
+            return;
+        }
         // Face names such as "Segoe UI Black" carry their weight in the name.
         TEXTMETRICW metrics{};
-        if (GetTextMetricsW(hdc, &metrics) && metrics.tmWeight > current.lfWeight) current.lfWeight = metrics.tmWeight;
-        current.lfWeight = std::max<LONG>(current.lfWeight, policy::nameWeight(current.lfFaceName));
+        if (GetTextMetricsW(hdc, &metrics) && metrics.tmWeight > current.lfWeight) {
+            current.lfWeight = metrics.tmWeight;
+        }
+        current.lfWeight =
+            std::max<LONG>(current.lfWeight, policy::FaceNameWeight(current.lfFaceName));
         current.lfWeight = ChooseGdiWeight(current.lfWeight, *rt);
         const auto& selected = GdiFaceForWeight(rt->defaultFont, current.lfWeight);
         if (selected.empty() || selected.size() >= LF_FACESIZE ||
-            policy::protectedFace(selected.c_str()) || EqualsCI(current.lfFaceName, selected)) return;
+            policy::IsProtectedFace(selected.c_str()) || EqualsCI(current.lfFaceName, selected)) {
+            return;
+        }
         wcscpy_s(face, selected.c_str());
         // A script charset the target lacks would make the mapper pick another face.
         current.lfCharSet = DEFAULT_CHARSET;
@@ -2424,8 +2369,10 @@ public:
         current.lfWidth = 0;
         wcscpy_s(current.lfFaceName, face);
         font = current;
-        replacement = build();
-        if (!replacement) return;
+        replacement = CreateReplacement();
+        if (!replacement) {
+            return;
+        }
         previous = SelectObject(hdc, replacement);
         if (!previous || previous == HGDI_ERROR) {
             DeleteObject(replacement);
@@ -2434,61 +2381,78 @@ public:
         }
         dc = hdc;
         TEXTMETRICW natural{};
-        if (GetTextMetricsW(dc, &natural)) naturalWidth = natural.tmAveCharWidth;
+        if (GetTextMetricsW(dc, &natural)) {
+            naturalWidth = natural.tmAveCharWidth;
+        }
         wchar_t realized[LF_FACESIZE]{};
         // DirectWrite family names are not always GDI face names. Never let
         // the mapper substitute a third font for a name GDI does not know.
         bool missing = !GetTextFaceW(dc, LF_FACESIZE, realized) || _wcsicmp(realized, face) != 0;
         if (!missing && length) {
             std::vector<WORD> glyphs(length);
-            missing = GetGlyphIndicesW(dc, text, length, glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR;
+            missing = GetGlyphIndicesW(dc, text, length, glyphs.data(),
+                                       GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR;
             for (UINT i = 0; !missing && i < length; ++i) {
-                if (glyphs[i] == 0xffff && !policy::invisibleControl(text[i])) missing = true;
+                if (glyphs[i] == 0xffff && !policy::IsInvisibleControl(text[i])) {
+                    missing = true;
+                }
             }
         }
         // GDI font linking varies by family. Preserve the original run
         // when the replacement lacks a character instead of drawing tofu.
         if (missing) {
-            SelectObject(dc, previous);
-            DeleteObject(replacement);
-            replacement = nullptr;
-            dc = nullptr;
+            RestoreOriginal();
         }
     }
     ~FontScope() {
-        if (dc) SelectObject(dc, previous);
-        if (replacement) DeleteObject(replacement);
+        if (dc) {
+            SelectObject(dc, previous);
+        }
+        if (replacement) {
+            DeleteObject(replacement);
+        }
     }
     FontScope(const FontScope&) = delete;
     FontScope& operator=(const FontScope&) = delete;
 
     static constexpr double kMinWidth = 0.8;
     static constexpr double kMinScale = 0.85;
-    bool active() const { return dc != nullptr; }
+    bool IsActive() const {
+        return dc != nullptr;
+    }
     // Give the run back to the original font. Its metrics are what the
     // control was laid out for, so it fits where the target cannot.
-    void revert() {
-        if (!dc) return;
+    void RestoreOriginal() {
+        if (!dc) {
+            return;
+        }
         SelectObject(dc, previous);
         DeleteObject(replacement);
         replacement = nullptr;
         dc = nullptr;
     }
-    double currentScale() const { return scale; }
-    // Rebuild the replacement at a smaller scale. Returns false when the
-    // requested scale is not smaller or the rebuild fails, so the caller
-    // stops shrinking; on failure the previous font stays selected.
-    bool condense(double ratio) {
-        if (!dc || ratio >= 1.0 || ratio <= 0) return false;
+    double CurrentScale() const {
+        return scale;
+    }
+    // Keep the old font selected if creating or selecting a narrower face fails.
+    bool Condense(double ratio) {
+        if (!dc || ratio >= 1.0 || ratio <= 0) {
+            return false;
+        }
         TEXTMETRICW metrics{};
-        if (!GetTextMetricsW(dc, &metrics)) return false;
-        LONG width = std::max<LONG>(1, static_cast<LONG>(std::floor(metrics.tmAveCharWidth * ratio)));
+        if (!GetTextMetricsW(dc, &metrics)) {
+            return false;
+        }
+        LONG width =
+            std::max<LONG>(1, static_cast<LONG>(std::floor(metrics.tmAveCharWidth * ratio)));
         // Narrower than this is unreadable; the caller falls back to the original face.
         width = std::max<LONG>(width, static_cast<LONG>(std::ceil(naturalWidth * kMinWidth)));
-        if (width >= metrics.tmAveCharWidth) return false;
+        if (width >= metrics.tmAveCharWidth) {
+            return false;
+        }
         const LONG saved = font.lfWidth;
         font.lfWidth = width;
-        HFONT rebuilt = build();
+        HFONT rebuilt = CreateReplacement();
         if (!rebuilt) {
             font.lfWidth = saved;
             return false;
@@ -2499,15 +2463,19 @@ public:
             font.lfWidth = saved;
             return false;
         }
-        if (outgoing != previous) DeleteObject(outgoing);
+        if (outgoing != previous) {
+            DeleteObject(outgoing);
+        }
         replacement = rebuilt;
         return true;
     }
-    bool rescale(double next) {
-        if (!dc || !(next < scale) || next < kMinScale) return false;
+    bool Rescale(double next) {
+        if (!dc || !(next < scale) || next < kMinScale) {
+            return false;
+        }
         double prior = scale;
         scale = next;
-        HFONT rebuilt = build();
+        HFONT rebuilt = CreateReplacement();
         if (!rebuilt) {
             scale = prior;
             return false;
@@ -2520,168 +2488,223 @@ public:
         }
         // `outgoing` is the previous replacement; the original font is
         // still owned by `previous` and is restored by the destructor.
-        if (outgoing != previous) DeleteObject(outgoing);
+        if (outgoing != previous) {
+            DeleteObject(outgoing);
+        }
         replacement = rebuilt;
         return true;
     }
 };
 
-decltype(&DrawTextW) drawTextOriginal;
-decltype(&DrawTextExW) drawTextExOriginal;
-decltype(&GetTextExtentPoint32W) extentOriginal;
+decltype(&DrawTextW) g_origDrawTextW;
+decltype(&DrawTextExW) g_origDrawTextExW;
+decltype(&GetTextExtentPoint32W) g_origGetTextExtentPoint32W;
 
-// Shrink a substituted font, within readable limits, until the block fits
-// the box the application gave it, else hand it back to the original font.
-// Fixed-size boxes are designed around the original font, so this guard is
-// what stops buttons, labels and static text from clipping.
-void fitBox(FontScope& scope, HDC dc, LPCWSTR text, UINT length, const RECT* rect, UINT flags,
-            LPDRAWTEXTPARAMS params, bool probeHeight) {
-    if (!scope.active() || !rect || !length) return;
+// Restore the original face if the replacement cannot fit at a readable size.
+void FitTextToBox(FontScope& scope, HDC dc, LPCWSTR text, UINT length, const RECT* rect, UINT flags,
+                  LPDRAWTEXTPARAMS params) {
+    if (!scope.IsActive() || !rect || !length) {
+        return;
+    }
     // Measuring calls and ellipsis draws report or truncate rather than clip.
-    if (flags & (DT_CALCRECT | DT_END_ELLIPSIS | DT_PATH_ELLIPSIS | DT_WORD_ELLIPSIS)) return;
+    if (flags & (DT_CALCRECT | DT_END_ELLIPSIS | DT_PATH_ELLIPSIS | DT_WORD_ELLIPSIS)) {
+        return;
+    }
     // Some controls (the Properties checkboxes) pass a box wider than the
     // window they draw in; anything past the window's client edge is clipped.
     RECT visible = *rect;
     RECT client{};
     bool bounded = false;
-    if (HWND window = WindowFromDC(dc); window && GetClientRect(window, &client))
+    if (HWND window = WindowFromDC(dc); window && GetClientRect(window, &client)) {
         bounded = true;
+    }
     // Themed controls draw into a buffered-paint bitmap the size of the
     // control; its clip box is that size. Skip the 1x1 stock bitmap.
-    else if (GetObjectType(dc) == OBJ_MEMDC && GetClipBox(dc, &client) != ERROR && client.right - client.left > 1)
+    else if (GetObjectType(dc) == OBJ_MEMDC && GetClipBox(dc, &client) != ERROR &&
+             client.right - client.left > 1) {
         bounded = true;
+    }
     if (bounded) {
-        const LONG left = std::max(visible.left, client.left), right = std::min(visible.right, client.right);
+        const LONG left = std::max(visible.left, client.left),
+                   right = std::min(visible.right, client.right);
         if (flags & DT_CENTER) {
             // Centred text grows from the box's centre, so the nearer edge limits both sides.
             const LONG centre = (visible.left + visible.right) / 2;
             const LONG half = std::min(centre - left, right - centre);
-            if (half > 0) { visible.left = centre - half; visible.right = centre + half; }
+            if (half > 0) {
+                visible.left = centre - half;
+                visible.right = centre + half;
+            }
         } else if (right > left) {
             visible.left = left;
             visible.right = right;
         }
     }
     rect = &visible;
-    const int boxWidth = rect->right - rect->left - (params ? params->iLeftMargin + params->iRightMargin : 0);
+    const int boxWidth =
+        rect->right - rect->left - (params ? params->iLeftMargin + params->iRightMargin : 0);
     const int boxHeight = rect->bottom - rect->top;
-    if (boxWidth <= 0 || boxHeight <= 0) return;
+    if (boxWidth <= 0 || boxHeight <= 0) {
+        return;
+    }
     const bool singleLine = (flags & DT_SINGLELINE) != 0;
-    for (int tries = 0; tries < 16 && scope.active(); ++tries) {
+    for (int tries = 0; tries < 16 && scope.IsActive(); ++tries) {
         if (singleLine) {
             SIZE size{};
-            if (extentOriginal && extentOriginal(dc, text, static_cast<int>(length), &size) && size.cx > boxWidth) {
-                if (scope.condense(static_cast<double>(boxWidth) / size.cx)) continue;
-                scope.revert();
+            if (g_origGetTextExtentPoint32W &&
+                g_origGetTextExtentPoint32W(dc, text, static_cast<int>(length), &size) &&
+                size.cx > boxWidth) {
+                if (scope.Condense(static_cast<double>(boxWidth) / size.cx)) {
+                    continue;
+                }
+                scope.RestoreOriginal();
                 break;
             }
             TEXTMETRICW metrics{};
             if (GetTextMetricsW(dc, &metrics)) {
                 const int line = metrics.tmHeight;
                 if (line > boxHeight) {
-                    if (scope.rescale(scope.currentScale() * static_cast<double>(boxHeight) / line * 0.98)) continue;
-                    scope.revert();
+                    if (scope.Rescale(scope.CurrentScale() * static_cast<double>(boxHeight) / line *
+                                      0.98)) {
+                        continue;
+                    }
+                    scope.RestoreOriginal();
                     break;
                 }
             }
             break;
         }
-        if (!probeHeight || !(drawTextOriginal || (params && drawTextExOriginal))) break;
+        if (!(g_origDrawTextW || (params && g_origDrawTextExW))) {
+            break;
+        }
         // Wrapped text re-flows inside the width, so only the block height
         // can still overrun the box. DT_CALCRECT measures without drawing.
         RECT probe = *rect;
         const UINT probeFlags = (flags | DT_CALCRECT) & ~DT_MODIFYSTRING;
-        if (params && drawTextExOriginal) {
+        if (params && g_origDrawTextExW) {
             DRAWTEXTPARAMS probeParams = *params;
-            drawTextExOriginal(dc, const_cast<LPWSTR>(text), static_cast<int>(length), &probe, probeFlags, &probeParams);
+            g_origDrawTextExW(dc, const_cast<LPWSTR>(text), static_cast<int>(length), &probe,
+                              probeFlags, &probeParams);
         } else {
-            drawTextOriginal(dc, text, static_cast<int>(length), &probe, probeFlags);
+            g_origDrawTextW(dc, text, static_cast<int>(length), &probe, probeFlags);
         }
         const int needed = probe.bottom - probe.top;
         double ratio = 1.0;
-        if (needed > boxHeight) ratio = std::min(ratio, static_cast<double>(boxHeight) / needed);
+        if (needed > boxHeight) {
+            ratio = std::min(ratio, static_cast<double>(boxHeight) / needed);
+        }
         const int neededWidth = probe.right - probe.left;
-        if (neededWidth > rect->right - rect->left)
+        if (neededWidth > rect->right - rect->left) {
             ratio = std::min(ratio, static_cast<double>(rect->right - rect->left) / neededWidth);
+        }
         if (ratio < 1.0) {
-            if (scope.condense(ratio)) continue;
-            if (scope.rescale(scope.currentScale() * ratio * 0.98)) continue;
-            scope.revert();
+            if (scope.Condense(ratio)) {
+                continue;
+            }
+            if (scope.Rescale(scope.CurrentScale() * ratio * 0.98)) {
+                continue;
+            }
+            scope.RestoreOriginal();
         }
         break;
     }
 }
 
-int WINAPI drawTextHook(HDC dc, LPCWSTR text, int length, LPRECT rect, UINT flags) {
-    FontScope font(dc, text, policy::textLength(text, length));
-    fitBox(font, dc, text, policy::textLength(text, length), rect, flags, nullptr, true);
-    return drawTextOriginal(dc, text, length, rect, flags);
-}
-int WINAPI drawTextExHook(HDC dc, LPWSTR text, int length, LPRECT rect, UINT flags, LPDRAWTEXTPARAMS params) {
-    FontScope font(dc, text, policy::textLength(text, length));
-    fitBox(font, dc, text, policy::textLength(text, length), rect, flags, params, true);
-    return drawTextExOriginal(dc, text, length, rect, flags, params);
-}
-decltype(&TextOutW) textOutOriginal;
-BOOL WINAPI textOutHook(HDC dc, int x, int y, LPCWSTR text, int length) {
-    FontScope font(dc, text, length < 0 ? 0 : length);
-    return textOutOriginal(dc, x, y, text, length);
-}
-decltype(&ExtTextOutW) extTextOutOriginal;
-BOOL WINAPI extTextOutHook(HDC dc, int x, int y, UINT flags, const RECT* rect, LPCWSTR text, UINT length, const INT* widths) {
-    // Pre-shaped glyph indices belong to the original face, not the new face.
-    FontScope font(dc, text, length, (flags & ETO_GLYPH_INDEX) != 0 || widths != nullptr);
-    return extTextOutOriginal(dc, x, y, flags, rect, text, length, widths);
-}
-BOOL WINAPI extentHook(HDC dc, LPCWSTR text, int length, LPSIZE size) {
-    FontScope font(dc, text, length < 0 ? 0 : length);
-    return extentOriginal(dc, text, length, size);
-}
-decltype(&GetTextExtentExPointW) extentExOriginal;
-BOOL WINAPI extentExHook(HDC dc, LPCWSTR text, int length, int maxExtent, LPINT fit, LPINT widths, LPSIZE size) {
-    FontScope font(dc, text, length < 0 ? 0 : length);
-    return extentExOriginal(dc, text, length, maxExtent, fit, widths, size);
-}
-decltype(&DrawThemeText) themeOriginal;
-HRESULT WINAPI themeHook(HTHEME theme, HDC dc, int part, int state, LPCWSTR text, int length, DWORD flags, DWORD flags2, const RECT* rect) {
-    FontScope font(dc, text, policy::textLength(text, length));
-    fitBox(font, dc, text, policy::textLength(text, length), rect, flags, nullptr, true);
-    return themeOriginal(theme, dc, part, state, text, length, flags, flags2, rect);
-}
-decltype(&DrawThemeTextEx) themeExOriginal;
-HRESULT WINAPI themeExHook(HTHEME theme, HDC dc, int part, int state, LPCWSTR text, int length, DWORD flags, LPRECT rect, const DTTOPTS* opts) {
-    FontScope font(dc, text, policy::textLength(text, length));
-    // A measuring call has no final box yet, so it is not fitted.
-    if (!(opts && (opts->dwFlags & DTT_CALCRECT))) {
-        fitBox(font, dc, text, policy::textLength(text, length), rect, flags, nullptr, true);
-    }
-    return themeExOriginal(theme, dc, part, state, text, length, flags, rect, opts);
+int WINAPI DrawTextW_Hook(HDC dc, LPCWSTR text, int length, LPRECT rect, UINT flags) {
+    FontScope font(dc, text, policy::TextLength(text, length));
+    FitTextToBox(font, dc, text, policy::TextLength(text, length), rect, flags, nullptr);
+    return g_origDrawTextW(dc, text, length, rect, flags);
 }
 
+int WINAPI DrawTextExW_Hook(HDC dc, LPWSTR text, int length, LPRECT rect, UINT flags,
+                            LPDRAWTEXTPARAMS params) {
+    FontScope font(dc, text, policy::TextLength(text, length));
+    FitTextToBox(font, dc, text, policy::TextLength(text, length), rect, flags, params);
+    return g_origDrawTextExW(dc, text, length, rect, flags, params);
+}
+
+decltype(&TextOutW) g_origTextOutW;
+BOOL WINAPI TextOutW_Hook(HDC dc, int x, int y, LPCWSTR text, int length) {
+    FontScope font(dc, text, length < 0 ? 0 : length);
+    return g_origTextOutW(dc, x, y, text, length);
+}
+
+decltype(&ExtTextOutW) g_origExtTextOutW;
+BOOL WINAPI ExtTextOutW_Hook(HDC dc, int x, int y, UINT flags, const RECT* rect, LPCWSTR text,
+                             UINT length, const INT* widths) {
+    // Pre-shaped glyph indices belong to the original face, not the new face.
+    FontScope font(dc, text, length, (flags & ETO_GLYPH_INDEX) != 0 || widths != nullptr);
+    return g_origExtTextOutW(dc, x, y, flags, rect, text, length, widths);
+}
+
+BOOL WINAPI GetTextExtentPoint32W_Hook(HDC dc, LPCWSTR text, int length, LPSIZE size) {
+    FontScope font(dc, text, length < 0 ? 0 : length);
+    return g_origGetTextExtentPoint32W(dc, text, length, size);
+}
+
+decltype(&GetTextExtentExPointW) g_origGetTextExtentExPointW;
+BOOL WINAPI GetTextExtentExPointW_Hook(HDC dc, LPCWSTR text, int length, int maxExtent, LPINT fit,
+                                       LPINT widths, LPSIZE size) {
+    FontScope font(dc, text, length < 0 ? 0 : length);
+    return g_origGetTextExtentExPointW(dc, text, length, maxExtent, fit, widths, size);
+}
+
+decltype(&DrawThemeText) g_origDrawThemeText;
+HRESULT WINAPI DrawThemeText_Hook(HTHEME theme, HDC dc, int part, int state, LPCWSTR text,
+                                  int length, DWORD flags, DWORD flags2, const RECT* rect) {
+    FontScope font(dc, text, policy::TextLength(text, length));
+    FitTextToBox(font, dc, text, policy::TextLength(text, length), rect, flags, nullptr);
+    return g_origDrawThemeText(theme, dc, part, state, text, length, flags, flags2, rect);
+}
+
+decltype(&DrawThemeTextEx) g_origDrawThemeTextEx;
+HRESULT WINAPI DrawThemeTextEx_Hook(HTHEME theme, HDC dc, int part, int state, LPCWSTR text,
+                                    int length, DWORD flags, LPRECT rect, const DTTOPTS* opts) {
+    FontScope font(dc, text, policy::TextLength(text, length));
+    // A measuring call has no final box yet, so it is not fitted.
+    if (!(opts && (opts->dwFlags & DTT_CALCRECT))) {
+        FitTextToBox(font, dc, text, policy::TextLength(text, length), rect, flags, nullptr);
+    }
+    return g_origDrawThemeTextEx(theme, dc, part, state, text, length, flags, rect, opts);
+}
 
 bool Install() {
     auto user = GetModuleHandleW(L"user32.dll");
     auto gdi = GetModuleHandleW(L"gdi32.dll");
     auto theme = GetModuleHandleW(L"uxtheme.dll");
-    if (!theme) theme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!user || !gdi || !theme) return false;
+    if (!theme) {
+        theme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    if (!user || !gdi || !theme) {
+        return false;
+    }
     bool ok = true;
-    ok &= InstallFunctionHook(user, "DrawTextW", drawTextHook, &drawTextOriginal);
-    ok &= InstallFunctionHook(user, "DrawTextExW", drawTextExHook, &drawTextExOriginal);
-    ok &= InstallFunctionHook(gdi, "TextOutW", textOutHook, &textOutOriginal);
-    ok &= InstallFunctionHook(gdi, "ExtTextOutW", extTextOutHook, &extTextOutOriginal);
-    ok &= InstallFunctionHook(gdi, "GetTextExtentPoint32W", extentHook, &extentOriginal);
-    ok &= InstallFunctionHook(gdi, "GetTextExtentExPointW", extentExHook, &extentExOriginal);
-    ok &= InstallFunctionHook(theme, "DrawThemeText", themeHook, &themeOriginal);
-    ok &= InstallFunctionHook(theme, "DrawThemeTextEx", themeExHook, &themeExOriginal);
-    ok &= InstallFunctionHook(gdi, "CreateFontIndirectW", sizing::createIndirectHook, &sizing::createIndirectOriginal);
-    ok &= InstallFunctionHook(gdi, "CreateFontIndirectExW", sizing::createIndirectExHook, &sizing::createIndirectExOriginal);
-    ok &= InstallFunctionHook(gdi, "CreateFontW", sizing::createHook, &sizing::createOriginal);
-    ok &= InstallFunctionHook(gdi, "GetObjectW", sizing::getObjectHook, &sizing::getObjectOriginal);
-    ok &= InstallFunctionHook(gdi, "DeleteObject", sizing::deleteObjectHook, &sizing::deleteObjectOriginal);
+    ok &= InstallFunctionHook(user, "DrawTextW", DrawTextW_Hook, &g_origDrawTextW);
+    ok &= InstallFunctionHook(user, "DrawTextExW", DrawTextExW_Hook, &g_origDrawTextExW);
+    ok &= InstallFunctionHook(gdi, "TextOutW", TextOutW_Hook, &g_origTextOutW);
+    ok &= InstallFunctionHook(gdi, "ExtTextOutW", ExtTextOutW_Hook, &g_origExtTextOutW);
+    ok &= InstallFunctionHook(gdi, "GetTextExtentPoint32W", GetTextExtentPoint32W_Hook,
+                              &g_origGetTextExtentPoint32W);
+    ok &= InstallFunctionHook(gdi, "GetTextExtentExPointW", GetTextExtentExPointW_Hook,
+                              &g_origGetTextExtentExPointW);
+    ok &= InstallFunctionHook(theme, "DrawThemeText", DrawThemeText_Hook, &g_origDrawThemeText);
+    ok &=
+        InstallFunctionHook(theme, "DrawThemeTextEx", DrawThemeTextEx_Hook, &g_origDrawThemeTextEx);
+    ok &= InstallFunctionHook(gdi, "CreateFontIndirectW", sizing::CreateFontIndirectW_Hook,
+                              &sizing::g_origCreateFontIndirectW);
+    ok &= InstallFunctionHook(gdi, "CreateFontIndirectExW", sizing::CreateFontIndirectExW_Hook,
+                              &sizing::g_origCreateFontIndirectExW);
+    ok &= InstallFunctionHook(gdi, "CreateFontW", sizing::CreateFontW_Hook,
+                              &sizing::g_origCreateFontW);
+    ok &=
+        InstallFunctionHook(gdi, "GetObjectW", sizing::GetObjectW_Hook, &sizing::g_origGetObjectW);
+    ok &= InstallFunctionHook(gdi, "DeleteObject", sizing::DeleteObject_Hook,
+                              &sizing::g_origDeleteObject);
     return ok;
 }
-} // namespace explorer_gdi
+}  // namespace explorer_gdi
+
+// Renderer hook installation
 
 void InstallGdiHooks(const Runtime& rt) {
     if (rt.settings.gdi.IsDisabled() || g_gdiHooksInstalled) {
@@ -2694,8 +2717,8 @@ void InstallGdiHooks(const Runtime& rt) {
 
     if (rt.settings.explorer) {
         g_gdiHooksInstalled = explorer_gdi::Install();
-        Wh_Log(L"Explorer classic area GDI=%d, size=%d%%",
-               g_gdiHooksInstalled, rt.settings.gdi.style.scale);
+        Wh_Log(L"Explorer classic area GDI=%d, size=%d%%", g_gdiHooksInstalled,
+               rt.settings.gdi.style.scale);
         return;
     }
     HMODULE gdi32 = GetModuleHandleW(L"gdi32.dll");
@@ -2715,19 +2738,14 @@ void InstallGdiHooks(const Runtime& rt) {
                         &g_origCreateFontIndirectW);
     InstallFunctionHook(gdi32, "CreateFontIndirectA", CreateFontIndirectA_Hook,
                         &g_origCreateFontIndirectA);
-    InstallFunctionHook(gdi32, "CreateFontIndirectExW",
-                        CreateFontIndirectExW_Hook,
+    InstallFunctionHook(gdi32, "CreateFontIndirectExW", CreateFontIndirectExW_Hook,
                         &g_origCreateFontIndirectExW);
-    InstallFunctionHook(gdi32, "CreateFontIndirectExA",
-                        CreateFontIndirectExA_Hook,
+    InstallFunctionHook(gdi32, "CreateFontIndirectExA", CreateFontIndirectExA_Hook,
                         &g_origCreateFontIndirectExA);
-    InstallFunctionHook(gdi32, "CreateFontW", CreateFontW_Hook,
-                        &g_origCreateFontW);
-    InstallFunctionHook(gdi32, "CreateFontA", CreateFontA_Hook,
-                        &g_origCreateFontA);
+    InstallFunctionHook(gdi32, "CreateFontW", CreateFontW_Hook, &g_origCreateFontW);
+    InstallFunctionHook(gdi32, "CreateFontA", CreateFontA_Hook, &g_origCreateFontA);
     InstallFunctionHook(user32, "DrawTextW", DrawTextW_Hook, &g_origDrawTextW);
-    InstallFunctionHook(user32, "DrawTextExW", DrawTextExW_Hook,
-                        &g_origDrawTextExW);
+    InstallFunctionHook(user32, "DrawTextExW", DrawTextExW_Hook, &g_origDrawTextExW);
 
     g_gdiHooksInstalled = true;
 }
@@ -2742,34 +2760,31 @@ void InstallDirectWriteHooks(const Runtime& rt) {
     }
 
     void** vtable = *reinterpret_cast<void***>(g_dwFactory);
-    if (!InstallVtableHook(vtable, 15, CreateTextFormat_Hook,
-                           &g_origCreateTextFormat)) {
+    if (!InstallVtableHook(vtable, 15, CreateTextFormat_Hook, &g_origCreateTextFormat)) {
         Wh_Log(L"Failed to hook IDWriteFactory::CreateTextFormat");
     }
 
     ComPtr<IDWriteTextFormat> testFormat;
     ComPtr<IDWriteTextLayout> testLayout;
-    if (SUCCEEDED(g_dwFactory->CreateTextFormat(
-            rt.defaultFont.dwFamily.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f,
-            L"en-us", testFormat.GetAddressOf())) &&
-        SUCCEEDED(g_dwFactory->CreateTextLayout(
-            L"x", 1, testFormat.Get(), 100.0f, 100.0f, testLayout.GetAddressOf()))) {
+    if (SUCCEEDED(g_dwFactory->CreateTextFormat(rt.defaultFont.dwFamily.c_str(), nullptr,
+                                                DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                                DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"en-us",
+                                                testFormat.GetAddressOf())) &&
+        SUCCEEDED(g_dwFactory->CreateTextLayout(L"x", 1, testFormat.Get(), 100.0f, 100.0f,
+                                                testLayout.GetAddressOf()))) {
         auto** layoutVtable = *reinterpret_cast<void***>(testLayout.Get());
-        InstallVtableHook(layoutVtable, 31, SetFontFamilyName_Hook,
-                          &g_origSetFontFamilyName);
+        InstallVtableHook(layoutVtable, 31, SetFontFamilyName_Hook, &g_origSetFontFamilyName);
     } else {
         Wh_Log(L"Could not create a DirectWrite layout to install font hooks");
     }
 
     IDWriteFactory6* factory6 = nullptr;
-    if (SUCCEEDED(g_dwFactory->QueryInterface(
-            __uuidof(IDWriteFactory6), reinterpret_cast<void**>(&factory6))) &&
+    if (SUCCEEDED(g_dwFactory->QueryInterface(__uuidof(IDWriteFactory6),
+                                              reinterpret_cast<void**>(&factory6))) &&
         factory6) {
         void** vtable6 = *reinterpret_cast<void***>(factory6);
         // IDWriteFactory6::CreateTextFormat (variable-axis overload).
-        if (!InstallVtableHook(vtable6, 54, CreateTextFormat6_Hook,
-                               &g_origCreateTextFormat6)) {
+        if (!InstallVtableHook(vtable6, 54, CreateTextFormat6_Hook, &g_origCreateTextFormat6)) {
             Wh_Log(L"Failed to hook IDWriteFactory6::CreateTextFormat");
         }
         factory6->Release();
@@ -2782,16 +2797,13 @@ void InstallDirectWriteHooks(const Runtime& rt) {
     ComPtr<IDWriteFactory2> factory2;
     ComPtr<IDWriteFontFallback> fallback;
     if (SUCCEEDED(g_dwFactory->QueryInterface(IID_PPV_ARGS(factory2.GetAddressOf()))) &&
-        SUCCEEDED(factory2->GetSystemFontFallback(fallback.GetAddressOf())) &&
-        fallback) {
+        SUCCEEDED(factory2->GetSystemFontFallback(fallback.GetAddressOf())) && fallback) {
         auto** fallbackVtable = *reinterpret_cast<void***>(fallback.Get());
-        InstallVtableHook(fallbackVtable, 3, MapCharacters_Hook,
-                          &g_origMapCharacters);
+        InstallVtableHook(fallbackVtable, 3, MapCharacters_Hook, &g_origMapCharacters);
         ComPtr<IDWriteFontFallback1> fallback1;
         if (SUCCEEDED(fallback.As(&fallback1))) {
             auto** fallback1Vtable = *reinterpret_cast<void***>(fallback1.Get());
-            InstallVtableHook(fallback1Vtable, 4, MapCharacters1_Hook,
-                              &g_origMapCharacters1);
+            InstallVtableHook(fallback1Vtable, 4, MapCharacters1_Hook, &g_origMapCharacters1);
         }
     } else {
         Wh_Log(L"Could not get the DirectWrite system font fallback");
@@ -2802,39 +2814,33 @@ void InstallDirectWriteHooks(const Runtime& rt) {
 
 bool CreateDWriteFactory() {
     if (!g_dwModule) {
-        g_dwModule =
-            LoadLibraryExW(L"dwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        g_dwModule = LoadLibraryExW(L"dwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     if (!g_dwModule) {
         Wh_Log(L"Failed to load dwrite.dll");
         return false;
     }
-    using DWriteCreateFactory_t =
-        HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
-    auto createFactory = reinterpret_cast<DWriteCreateFactory_t>(
-        GetProcAddress(g_dwModule, "DWriteCreateFactory"));
+    using DWriteCreateFactory_t = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    auto createFactory =
+        reinterpret_cast<DWriteCreateFactory_t>(GetProcAddress(g_dwModule, "DWriteCreateFactory"));
     if (!createFactory) {
         Wh_Log(L"DWriteCreateFactory was not found");
         return false;
     }
-    HRESULT hr =
-        createFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                      reinterpret_cast<IUnknown**>(&g_dwFactory));
+    HRESULT hr = createFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                               reinterpret_cast<IUnknown**>(&g_dwFactory));
     if (FAILED(hr) || !g_dwFactory) {
         if (g_dwFactory) {
             g_dwFactory->Release();
             g_dwFactory = nullptr;
         }
-        Wh_Log(L"DWriteCreateFactory failed (hr=0x%08X)",
-               static_cast<unsigned>(hr));
+        Wh_Log(L"DWriteCreateFactory failed (hr=0x%08X)", static_cast<unsigned>(hr));
         return false;
     }
     return true;
 }
 
-// ---------------------------------------------------------------------------
 // Refreshing open windows
-// ---------------------------------------------------------------------------
 
 std::atomic<bool> g_refreshWindows{false};
 
@@ -2877,14 +2883,14 @@ struct WindowRefresher {
         if (!user32) {
             return false;
         }
-        enumWindows = reinterpret_cast<decltype(enumWindows)>(
-            GetProcAddress(user32, "EnumWindows"));
+        enumWindows =
+            reinterpret_cast<decltype(enumWindows)>(GetProcAddress(user32, "EnumWindows"));
         getWindowProcess = reinterpret_cast<GetWindowThreadProcessId_t>(
             GetProcAddress(user32, "GetWindowThreadProcessId"));
-        sendTimeout = reinterpret_cast<decltype(sendTimeout)>(
-            GetProcAddress(user32, "SendMessageTimeoutW"));
-        sendNotify = reinterpret_cast<decltype(sendNotify)>(
-            GetProcAddress(user32, "SendNotifyMessageW"));
+        sendTimeout =
+            reinterpret_cast<decltype(sendTimeout)>(GetProcAddress(user32, "SendMessageTimeoutW"));
+        sendNotify =
+            reinterpret_cast<decltype(sendNotify)>(GetProcAddress(user32, "SendNotifyMessageW"));
         return enumWindows && getWindowProcess && sendTimeout && sendNotify;
     }
 
@@ -2908,8 +2914,8 @@ struct WindowRefresher {
         const auto section = reinterpret_cast<LPARAM>(L"WindowMetrics");
         for (WPARAM change : {SPI_SETNONCLIENTMETRICS, SPI_SETICONTITLELOGFONT}) {
             DWORD_PTR result = 0;
-            if (!sendTimeout(window, WM_SETTINGCHANGE, change, section, kSendFlags,
-                             kSendTimeoutMs, &result)) {
+            if (!sendTimeout(window, WM_SETTINGCHANGE, change, section, kSendFlags, kSendTimeoutMs,
+                             &result)) {
                 return !OwnsWindow(window);
             }
         }
@@ -2947,16 +2953,13 @@ std::vector<HWND> RefreshOpenWindows() {
     return busy;
 }
 
-// ---------------------------------------------------------------------------
 // Finishing startup later
-// ---------------------------------------------------------------------------
 
 // Right after sign-in, a font installed for one user may not be available yet,
 // and shell windows can be too busy to answer a refresh. A thread finishes both
 // jobs. It only runs while there is something left to do.
 
-void ApplyRuntime(std::shared_ptr<const Runtime> runtime,
-                  const std::wstring& processName) {
+void ApplyRuntime(std::shared_ptr<const Runtime> runtime, const std::wstring& processName) {
     PublishRuntime(runtime);
     LogInitInfo(*runtime, processName);
     const bool hadGdiHooks = g_gdiHooksInstalled;
@@ -2992,8 +2995,7 @@ bool MissingFontAppeared(const Runtime& rt) {
     }
     if (!rt.missingDwFamilies.empty() && (g_dwFactory || CreateDWriteFactory())) {
         ComPtr<IDWriteFontCollection> collection;
-        if (SUCCEEDED(g_dwFactory->GetSystemFontCollection(collection.GetAddressOf(),
-                                                           TRUE))) {
+        if (SUCCEEDED(g_dwFactory->GetSystemFontCollection(collection.GetAddressOf(), TRUE))) {
             std::wstring resolved;
             for (const auto& family : rt.missingDwFamilies) {
                 if (FindDWriteFamily(collection.Get(), family, &resolved)) {
@@ -3103,8 +3105,8 @@ DWORD WINAPI FollowUpThread(void* param) {
             if (!attemptsLeft && (handleCount == 1 || rt->gdiValid || rt->dwValid)) {
                 break;
             }
-            const DWORD wait = WaitForMultipleObjects(
-                handleCount, handles, FALSE, attemptsLeft ? kDelaysMs[attempt] : INFINITE);
+            const DWORD wait = WaitForMultipleObjects(handleCount, handles, FALSE,
+                                                      attemptsLeft ? kDelaysMs[attempt] : INFINITE);
             if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) {
                 break;
             }
@@ -3201,9 +3203,7 @@ void StartFollowUp(std::vector<HWND> busyWindows) {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
 // Windhawk callbacks
-// ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
     std::wstring processName;
@@ -3237,8 +3237,9 @@ BOOL Wh_ModInit() {
 
     if (runtime->gdiValid || runtime->dwValid) {
         InstallGdiHooks(*runtime);
-        if (runtime->settings.explorer && runtime->gdiValid && !g_gdiHooksInstalled)
+        if (runtime->settings.explorer && runtime->gdiValid && !g_gdiHooksInstalled) {
             return FALSE;
+        }
         InstallDirectWriteHooks(*runtime);
     } else {
         // Stay loaded. The follow-up thread applies the font once Windows
@@ -3248,8 +3249,8 @@ BOOL Wh_ModInit() {
             L"The mod will retry when fonts become available.");
     }
 
-    Wh_Log(L"Initialization complete (GDI=%d DirectWrite=%d)",
-           runtime->gdiValid ? 1 : 0, runtime->dwValid ? 1 : 0);
+    Wh_Log(L"Initialization complete (GDI=%d DirectWrite=%d)", runtime->gdiValid ? 1 : 0,
+           runtime->dwValid ? 1 : 0);
     return TRUE;
 }
 
@@ -3281,8 +3282,7 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     try {
         if (!IsSupportedShellProcess(processName)) {
             PublishRuntime(nullptr);
-            Wh_Log(L"'%s' is outside the mod's apps; unloading",
-                   processName.c_str());
+            Wh_Log(L"'%s' is outside the mod's apps; unloading", processName.c_str());
             return FALSE;
         }
         auto settings = LoadSettings(processName);
@@ -3318,7 +3318,7 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
 void Wh_ModUninit() {
     StopFollowUp();
     PublishRuntime(nullptr);
-    explorer_gdi::sizing::scaled.clear();
+    explorer_gdi::sizing::g_originalSizes.clear();
     g_gdiHooksInstalled = false;
     g_dwHooksInstalled = false;
     // Windhawk has removed the hooks, so refreshed windows get their
