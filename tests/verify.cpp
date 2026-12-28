@@ -41,14 +41,14 @@ bool testAreas() {
     CHECK(!IsSupportedShellProcess(L"other.exe"));
 
     Preferences prefs;
-    CHECK(prefs.read(L"explorer.exe").disableMod);
-    CHECK(prefs.read(L"SystemSettings.exe").disableMod);
+    CHECK(prefs.read(L"explorer.exe").IsDisabled());
+    CHECK(prefs.read(L"SystemSettings.exe").IsDisabled());
     prefs.families[L"ExplorerClassic.FontFamily"] = L"Segoe UI";
     auto config = prefs.read(L"explorer.exe");
-    CHECK(!config.disableGdi && config.disableDirectWrite && !config.disableMod);
+    CHECK(!config.gdi.IsDisabled() && config.directWrite.IsDisabled() && !config.IsDisabled());
     auto classicOnly = BuildRuntime(config, true);
     CHECK(classicOnly->gdiValid && !classicOnly->dwValid);
-    CHECK(prefs.read(L"StartMenuExperienceHost.exe").disableMod);
+    CHECK(prefs.read(L"StartMenuExperienceHost.exe").IsDisabled());
 
     prefs.families[L"General.FontFamily"] = L"Arial";
     prefs.numbers[L"General.FontWeight"] = 500;
@@ -56,8 +56,10 @@ bool testAreas() {
     prefs.numbers[L"ExplorerClassic.TextSize"] = 120;
     prefs.numbers[L"ExplorerClassic.FontWeight"] = 700;
     config = prefs.read(L"explorer.exe");
-    CHECK(config.classicScale == 120 && config.fontScale == 105);
-    CHECK(config.classicWeight == 700 && config.fontWeight == 500);
+    CHECK(config.gdi.style.scale == 120 && config.directWrite.style.scale == 105);
+    CHECK(config.gdi.style.weight == 700 && config.directWrite.style.weight == 500);
+    CHECK(config.ResolveWeight(400, config.gdi.style) == 700);
+    CHECK(config.ResolveWeight(400, config.directWrite.style) == 500);
     auto split = BuildRuntime(config, true);
     CHECK(split->defaultFont.dwFamily == L"Arial");
     CHECK(GdiFaceForWeight(split->defaultFont, FW_NORMAL) == L"Segoe UI");
@@ -67,17 +69,17 @@ bool testAreas() {
 
     prefs.numbers[L"ExplorerClassic.Enabled"] = 0;
     config = prefs.read(L"explorer.exe");
-    CHECK(config.disableGdi && !config.disableDirectWrite);
+    CHECK(config.gdi.IsDisabled() && !config.directWrite.IsDisabled());
     prefs.numbers[L"ExplorerModern.Enabled"] = 0;
-    CHECK(prefs.read(L"explorer.exe").disableMod);
+    CHECK(prefs.read(L"explorer.exe").IsDisabled());
     prefs.numbers[L"StartMenu.Enabled"] = 0;
     prefs.numbers[L"OtherShell.TextSize"] = 90;
     prefs.numbers[L"SettingsApp.FontWeight"] = 0;
-    CHECK(prefs.read(L"StartMenuExperienceHost.exe").disableMod);
-    CHECK(prefs.read(L"SystemSettings.exe").fontScale == 105);
-    CHECK(prefs.read(L"SystemSettings.exe").fontWeight == 0);
-    CHECK(prefs.read(L"ShellHost.exe").fontScale == 90);
-    CHECK(prefs.read(L"SearchHost.exe").fontWeight == 500);
+    CHECK(prefs.read(L"StartMenuExperienceHost.exe").IsDisabled());
+    CHECK(prefs.read(L"SystemSettings.exe").directWrite.style.scale == 105);
+    CHECK(prefs.read(L"SystemSettings.exe").directWrite.style.weight == 0);
+    CHECK(prefs.read(L"ShellHost.exe").directWrite.style.scale == 90);
+    CHECK(prefs.read(L"SearchHost.exe").directWrite.style.weight == 500);
     return true;
 }
 
@@ -89,15 +91,15 @@ bool TestSettingBoundaries() {
              {199, 199}, {200, 200}, {201, 200}}) {
         prefs.numbers[L"General.TextSize"] = requested;
         const auto config = prefs.read(L"explorer.exe");
-        CHECK(config.fontFamily == L"Arial" && config.classicFamily == L"Arial");
-        CHECK(config.fontScale == expected && config.classicScale == expected);
+        CHECK(config.directWrite.style.family == L"Arial" && config.gdi.style.family == L"Arial");
+        CHECK(config.directWrite.style.scale == expected && config.gdi.style.scale == expected);
     }
     prefs.numbers[L"General.TextSize"] = 111;
     for (const auto& [requested, expected] : {
              std::pair{-1, 111}, {0, 111}, {74, 75}, {75, 75}, {200, 200}, {201, 200}}) {
         prefs.numbers[L"ExplorerClassic.TextSize"] = requested;
         const auto config = prefs.read(L"explorer.exe");
-        CHECK(config.classicScale == expected && config.fontScale == 111);
+        CHECK(config.gdi.style.scale == expected && config.directWrite.style.scale == 111);
     }
     prefs.numbers[L"General.FontWeight"] = 500;
     for (const auto& [requested, expected] : {
@@ -105,10 +107,10 @@ bool TestSettingBoundaries() {
              {899, 899}, {900, 900}, {901, 900}}) {
         prefs.numbers[L"ExplorerModern.FontWeight"] = requested;
         const auto config = prefs.read(L"explorer.exe");
-        CHECK(config.fontWeight == expected && config.classicWeight == 500);
+        CHECK(config.directWrite.style.weight == expected && config.gdi.style.weight == 500);
     }
     prefs.families[L"General.FontFamily"].clear();
-    CHECK(prefs.read(L"explorer.exe").disableMod);
+    CHECK(prefs.read(L"explorer.exe").IsDisabled());
     return true;
 }
 
