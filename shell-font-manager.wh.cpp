@@ -180,7 +180,6 @@ SOFTWARE.
 #include <cwctype>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -302,9 +301,6 @@ struct Settings {
     int classicWeight = -1;
     std::wstring classicFamily;
     std::wstring fontFamily;
-    std::wstring processFontFamily;
-    // Used in classic dialogs instead of fontFamily when it isn't empty.
-    std::wstring dialogFontFamily;
     int fontWeight = 0;
     // Percentage applied to text that switches to a replacement family.
     int fontScale = 100;
@@ -312,13 +308,7 @@ struct Settings {
     bool refreshWindows = true;
     bool disableMod = false;
     bool disableGdi = false;
-    bool disableGdiDrawing = false;
     bool disableDirectWrite = false;
-    bool replaceAllFonts = false;
-    bool replaceListedOnly = false;
-    bool replaceMonospace = false;
-    std::vector<std::wstring> additionalFamilies;
-    std::vector<std::wstring> extraExcludedFamilies;
 };
 
 struct ReplacementFont {
@@ -327,17 +317,9 @@ struct ReplacementFont {
     std::array<std::wstring, std::size(kGdiSampleWeights)> gdiFaces;
 };
 
-struct FontReplacementRule {
-    std::wstring source;
-    ReplacementFont replacement;
-};
-
 struct Runtime {
     Settings settings;
     ReplacementFont defaultFont;
-    // GDI faces for classic dialogs. Empty when they use the default font.
-    ReplacementFont dialogFont;
-    std::vector<FontReplacementRule> fontRules;
     // Configured families an enabled renderer couldn't find. A font installed
     // for one user can become available after the shell has started.
     std::vector<std::wstring> missingGdiFamilies;
@@ -346,8 +328,6 @@ struct Runtime {
     bool awaitingInstall = false;
     bool dwValid = false;
     bool gdiValid = false;
-    std::vector<std::wstring> replaceFamilies;
-    std::vector<std::wstring> excludedFamilies;
     // The system collection used to resolve the families above. Fallback
     // hooks map text against it when the caller's collection lacks the
     // replacement, so they never touch the factory from a hook.
@@ -466,16 +446,6 @@ std::vector<std::wstring> SplitList(std::wstring_view text) {
         result.push_back(std::move(item));
     }
     return result;
-}
-
-void AddUnique(std::vector<std::wstring>& list, std::wstring value) {
-    value = ToLower(Trim(std::move(value)));
-    if (value.empty()) {
-        return;
-    }
-    if (std::find(list.begin(), list.end(), value) == list.end()) {
-        list.push_back(std::move(value));
-    }
 }
 
 std::wstring GetProcessPath() {
@@ -641,41 +611,10 @@ bool IsUnsupportedCharset(BYTE charset) {
     }
 }
 
-// A family pattern is an exact name, or a prefix followed by a single '*'
-// such as "Segoe UI Variable*".
-bool IsFamilyPattern(std::wstring_view pattern) {
-    return pattern.size() > 1 && pattern.back() == L'*';
-}
-
-bool MatchesFamilyPattern(std::wstring_view family, std::wstring_view pattern) {
-    if (IsFamilyPattern(pattern)) {
-        return StartsWithCI(family, pattern.substr(0, pattern.size() - 1));
-    }
-    return EqualsCI(family, pattern);
-}
-
-// Rejects patterns that would match every family, such as "*".
-bool IsUsableFamilyPattern(std::wstring_view pattern) {
-    return pattern.find_first_not_of(L"* \t") != std::wstring_view::npos;
-}
-
-bool IsExcludedFamily(const std::wstring& lowerName, const Runtime& rt) {
-    for (const auto& excluded : rt.excludedFamilies) {
-        if (MatchesFamilyPattern(lowerName, excluded)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool IsProtectedFamily(const std::wstring& lowerName, BYTE charset,
-                       bool fixedPitch, const Runtime& rt, bool explicitRule) {
-    return lowerName.empty() || lowerName[0] == L'@' ||
-           IsUnsupportedCharset(charset) ||
-           (!explicitRule && !rt.settings.replaceMonospace &&
-            (fixedPitch || IsMonospaceName(lowerName))) ||
-           IsSymbolName(lowerName) || IsProtectedScriptName(lowerName) ||
-           IsExcludedFamily(lowerName, rt);
+bool IsProtectedFamily(const std::wstring& lowerName, BYTE charset, bool fixedPitch) {
+    return lowerName.empty() || lowerName.front() == L'@' ||
+           IsUnsupportedCharset(charset) || fixedPitch || IsMonospaceName(lowerName) ||
+           IsSymbolName(lowerName) || IsProtectedScriptName(lowerName);
 }
 
 bool IsTargetFamily(std::wstring_view name, const ReplacementFont& font) {
@@ -686,41 +625,9 @@ bool IsTargetFamily(std::wstring_view name, const ReplacementFont& font) {
                         [name](const auto& face) { return EqualsCI(name, face); }));
 }
 
-const ReplacementFont* FindRuleReplacement(std::wstring_view family,
-                                           const Runtime& rt) {
-    for (const auto& rule : rt.fontRules) {
-        if (MatchesFamilyPattern(family, rule.source)) {
-            return &rule.replacement;
-        }
-    }
-    return nullptr;
-}
-
-bool IsListedSourceFamily(std::wstring_view family, const Runtime& rt) {
-    return std::any_of(rt.replaceFamilies.begin(), rt.replaceFamilies.end(),
-                       [family](const auto& name) {
-                           return MatchesFamilyPattern(family, name);
-                       });
-}
-
-const ReplacementFont* SelectReplacement(std::wstring_view family,
-                                         const Runtime& rt, bool latePass) {
-    // Apps can create another font from a LOGFONT that already has the
-    // replacement face. Keep rule destinations on creation and draw paths.
-    for (const auto& rule : rt.fontRules) {
-        if (IsTargetFamily(family, rule.replacement)) {
-            return nullptr;
-        }
-    }
-    bool isDefaultFont = IsTargetFamily(family, rt.defaultFont);
-    if (const auto* ruleFont = FindRuleReplacement(family, rt)) {
-        return latePass && isDefaultFont ? nullptr : ruleFont;
-    }
-    if (IsListedSourceFamily(family, rt) ||
-        (!rt.settings.replaceListedOnly && (rt.settings.replaceAllFonts || isDefaultFont))) {
-        return &rt.defaultFont;
-    }
-    return nullptr;
+bool IsShellFamily(std::wstring_view family) {
+    return std::any_of(std::begin(kDefaultReplaceFamilies), std::end(kDefaultReplaceFamilies),
+                       [family](auto name) { return EqualsCI(family, name); });
 }
 
 const std::wstring& GdiFaceForWeight(const ReplacementFont& font, int weight) {
@@ -805,16 +712,6 @@ void LogInitInfo(const Runtime& rt, const std::wstring& processName) {
            GdiFaceForWeight(rt.defaultFont, FW_NORMAL).c_str(),
            GdiFaceForWeight(rt.defaultFont, FW_BOLD).c_str(),
            rt.gdiValid && !rt.settings.disableMod && !rt.settings.disableGdi);
-    if (!GdiFaceForWeight(rt.dialogFont, FW_NORMAL).empty()) {
-        Wh_Log(L"Classic dialog face='%s'",
-               GdiFaceForWeight(rt.dialogFont, FW_NORMAL).c_str());
-    }
-    for (const auto& rule : rt.fontRules) {
-        Wh_Log(L"Rule '%s' -> '%s' (GDI='%s', DirectWrite='%s')",
-               rule.source.c_str(), rule.replacement.family.c_str(),
-               GdiFaceForWeight(rule.replacement, FW_NORMAL).c_str(),
-               rule.replacement.dwFamily.c_str());
-    }
     Wh_Log(
         L"Known limits: WebView2 content and layout ranges with custom font "
         L"collections lacking the target family. DWM title bars are outside this module.");
@@ -1129,72 +1026,6 @@ bool ResolveDWriteFamily(ReplacementFont& target, IDWriteFontCollection* collect
 }
 
 // ---------------------------------------------------------------------------
-// Family name suggestions
-// ---------------------------------------------------------------------------
-
-// Case-insensitive edit distance, capped to keep the search cheap.
-size_t FamilyNameDistance(std::wstring_view a, std::wstring_view b, size_t limit) {
-    if ((a.size() > b.size() ? a.size() - b.size() : b.size() - a.size()) > limit) {
-        return limit + 1;
-    }
-    std::vector<size_t> previous(b.size() + 1), current(b.size() + 1);
-    for (size_t j = 0; j <= b.size(); j++) {
-        previous[j] = j;
-    }
-    for (size_t i = 1; i <= a.size(); i++) {
-        current[0] = i;
-        size_t rowMin = current[0];
-        for (size_t j = 1; j <= b.size(); j++) {
-            size_t cost = towlower(a[i - 1]) == towlower(b[j - 1]) ? 0 : 1;
-            current[j] = std::min({previous[j] + 1, current[j - 1] + 1,
-                                   previous[j - 1] + cost});
-            rowMin = std::min(rowMin, current[j]);
-        }
-        if (rowMin > limit) {
-            return limit + 1;
-        }
-        std::swap(previous, current);
-    }
-    return previous[b.size()];
-}
-
-// Finds the installed family closest to a name that didn't resolve, such as
-// "Zen Maru Gothic" for "zen maru gothik" or "Cascadia Code" for "Cascadia".
-std::wstring SuggestFamily(const std::wstring& requested, const GdiFontCatalog& catalog,
-                           IDWriteFontCollection* collection) {
-    std::vector<std::wstring> names;
-    for (const auto& [lower, candidate] : catalog.candidates) {
-        names.push_back(candidate.name);
-    }
-    if (collection) {
-        UINT32 count = collection->GetFontFamilyCount();
-        for (UINT32 i = 0; i < count; i++) {
-            ComPtr<IDWriteFontFamily> family;
-            if (SUCCEEDED(collection->GetFontFamily(i, family.GetAddressOf()))) {
-                auto name = GetFamilyName(family.Get());
-                if (!name.empty()) {
-                    names.push_back(std::move(name));
-                }
-            }
-        }
-    }
-    const size_t limit = std::max<size_t>(2, requested.size() / 4);
-    std::wstring best;
-    size_t bestScore = SIZE_MAX;
-    for (const auto& name : names) {
-        // Prefer a family that starts with the request, then the shortest.
-        size_t score = requested.size() >= 3 && StartsWithCI(name, requested)
-                           ? name.size() - requested.size()
-                           : (FamilyNameDistance(requested, name, limit) + 1) * 100;
-        if (score <= limit * 100 + 100 && score < bestScore) {
-            best = name;
-            bestScore = score;
-        }
-    }
-    return best;
-}
-
-// ---------------------------------------------------------------------------
 // Settings and runtime construction
 // ---------------------------------------------------------------------------
 
@@ -1272,25 +1103,6 @@ std::shared_ptr<Runtime> BuildRuntime(Settings settings, bool refreshFonts) {
 
     auto runtime = std::make_shared<Runtime>();
     runtime->settings = std::move(settings);
-
-    if (!runtime->settings.replaceListedOnly) {
-        for (auto family : kDefaultReplaceFamilies) {
-            AddUnique(runtime->replaceFamilies, family);
-        }
-    }
-    auto addPatterns = [](std::vector<std::wstring>& list,
-                          const std::vector<std::wstring>& patterns) {
-        for (const auto& pattern : patterns) {
-            if (IsUsableFamilyPattern(pattern)) {
-                AddUnique(list, pattern);
-            } else {
-                Wh_Log(L"Ignored font pattern '%s' because it matches every family",
-                       pattern.c_str());
-            }
-        }
-    };
-    addPatterns(runtime->replaceFamilies, runtime->settings.additionalFamilies);
-    addPatterns(runtime->excludedFamilies, runtime->settings.extraExcludedFamilies);
 
     ComPtr<IDWriteFontCollection>& collection = runtime->dwCollection;
     if (!runtime->settings.disableDirectWrite && g_dwFactory &&
@@ -1370,25 +1182,6 @@ enum class GdiFontUse {
     draw,    // Text is drawn with a font that already exists.
 };
 
-const ReplacementFont* SelectGdiReplacement(std::wstring_view family,
-                                            const Runtime& rt, GdiFontUse use) {
-    const bool listed = IsListedSourceFamily(family, rt);
-    if (!GdiFaceForWeight(rt.dialogFont, FW_NORMAL).empty()) {
-        const bool ruled = FindRuleReplacement(family, rt) != nullptr;
-        if (use == GdiFontUse::dialog &&
-            (listed || ruled ||
-             (rt.settings.replaceAllFonts && !rt.settings.replaceListedOnly))) {
-            return &rt.dialogFont;
-        }
-        // Keep the dialog font when an app derives a bold or underlined font
-        // from it, unless the family is also one the user replaces elsewhere.
-        if (!listed && !ruled && IsTargetFamily(family, rt.dialogFont)) {
-            return nullptr;
-        }
-    }
-    return SelectReplacement(family, rt, use == GdiFontUse::draw);
-}
-
 void ApplyGdiFaceDecision(const Runtime& rt,
                           const std::wstring& face,
                           BYTE charset,
@@ -1401,19 +1194,17 @@ void ApplyGdiFaceDecision(const Runtime& rt,
                           GdiFontUse use = GdiFontUse::create) {
     changed = false;
     std::wstring lower = ToLower(Trim(face));
-    const auto* font = SelectGdiReplacement(lower, rt, use);
-    if (!font || IsProtectedFamily(lower, charset, fixedPitch, rt,
-                                   font != &rt.defaultFont && font != &rt.dialogFont)) {
+    const auto& font = rt.defaultFont;
+    const bool listed = IsShellFamily(lower);
+    if ((!listed && !IsTargetFamily(lower, font)) ||
+        IsProtectedFamily(lower, charset, fixedPitch)) {
         return;
     }
 
-    // Listed sources can also be faces of the chosen replacement, as with
-    // Segoe UI Semibold when the user has selected the classic Segoe UI family.
-    int namedWeight = !IsTargetFamily(lower, *font) || IsListedSourceFamily(lower, rt)
-                          ? NamedFontWeight(lower)
-                          : 0;
+    // A shell face can also belong to the replacement family, e.g. Segoe UI Semibold.
+    const int namedWeight = listed ? NamedFontWeight(lower) : 0;
     int newWeight = ChooseGdiWeight(SourceWeight(namedWeight, weight), rt);
-    const auto& replacement = GdiFaceForWeight(*font, newWeight);
+    const auto& replacement = GdiFaceForWeight(font, newWeight);
     if (replacement.empty()) {
         return;
     }
@@ -1430,7 +1221,7 @@ void ApplyGdiFaceDecision(const Runtime& rt,
     // fonts selected before the mod loaded keep theirs while drawing.
     // A dialog always asks for its own font, so its size isn't scaled yet.
     if (use != GdiFontUse::draw && rt.settings.fontScale != 100 &&
-        (use == GdiFontUse::dialog || !IsTargetFamily(lower, *font))) {
+        (use == GdiFontUse::dialog || !IsTargetFamily(lower, font))) {
         int newHeight = ScaleFontDimension(height, rt.settings.fontScale);
         int newWidth = ScaleFontDimension(width, rt.settings.fontScale);
         if (newHeight != height || newWidth != width) {
@@ -1505,41 +1296,6 @@ bool IsUser32Address(void* address) {
     return value >= g_user32Begin && value < g_user32End;
 }
 
-// Dialogs that use their own font are drawn through the same DrawText calls as
-// other text. Remember their fonts so drawing doesn't replace them again.
-SRWLOCK g_dialogFontsLock = SRWLOCK_INIT;
-std::unordered_set<HFONT> g_dialogFonts;
-std::atomic<bool> g_haveDialogFonts{false};
-
-void TrackDialogFont(HFONT font, bool isDialogFont) {
-    if (!font || (!isDialogFont && !g_haveDialogFonts.load(std::memory_order_acquire))) {
-        return;
-    }
-    AcquireSRWLockExclusive(&g_dialogFontsLock);
-    try {
-        if (isDialogFont) {
-            g_dialogFonts.insert(font);
-            g_haveDialogFonts.store(true, std::memory_order_release);
-        } else {
-            // Windows reused the handle of a deleted dialog font.
-            g_dialogFonts.erase(font);
-        }
-    } catch (...) {
-        // Out of memory. The dialog may be drawn in the default font.
-    }
-    ReleaseSRWLockExclusive(&g_dialogFontsLock);
-}
-
-bool IsTrackedDialogFont(HGDIOBJ font) {
-    if (!g_haveDialogFonts.load(std::memory_order_acquire)) {
-        return false;
-    }
-    AcquireSRWLockShared(&g_dialogFontsLock);
-    const bool found = g_dialogFonts.contains(static_cast<HFONT>(font));
-    ReleaseSRWLockShared(&g_dialogFontsLock);
-    return found;
-}
-
 int WINAPI GetTextFaceAliasW_Hook(HDC dc, int count, LPWSTR face) {
     const auto& request = t_dialogFont;
     if (request.font && GetRuntimeSnapshot() &&
@@ -1564,7 +1320,7 @@ std::shared_ptr<const Runtime> GetGdiDrawRuntime() {
     }
     auto rt = GetRuntimeSnapshot();
     if (!rt || rt->settings.disableMod || rt->settings.disableGdi ||
-        rt->settings.disableGdiDrawing || !rt->gdiValid) {
+        !rt->gdiValid) {
         return nullptr;
     }
     return rt;
@@ -1579,9 +1335,6 @@ class ScopedDrawFont {
 
         LOGFONTW logFont = {};
         HGDIOBJ selected = GetCurrentObject(dc, OBJ_FONT);
-        if (IsTrackedDialogFont(selected)) {
-            return;
-        }
         if (GetObjectW(selected, sizeof(logFont), &logFont) != sizeof(logFont)) {
             return;
         }
@@ -1710,8 +1463,6 @@ HFONT WINAPI CreateFontIndirectW_Hook(const LOGFONTW* logFont) {
             t_dialogFont.font = font;
             wcsncpy_s(t_dialogFont.face, logFont->lfFaceName, _TRUNCATE);
         }
-        TrackDialogFont(font, fromDialog &&
-                                  !GdiFaceForWeight(rt->dialogFont, FW_NORMAL).empty());
         return font;
     } catch (...) {
         return g_origCreateFontIndirectW(logFont);
@@ -1977,8 +1728,7 @@ struct DWriteReplacement {
 };
 
 DWriteReplacement SelectDWriteReplacement(std::wstring_view family,
-                                           const Runtime& rt,
-                                           bool latePass = false) {
+                                           const Runtime& rt) {
     std::wstring lower;
     if (family.find_first_of(L",;\r\n") == std::wstring_view::npos) {
         // Most requests name one family. Skip the list split on this hot path.
@@ -1991,8 +1741,7 @@ DWriteReplacement SelectDWriteReplacement(std::wstring_view family,
         // Keep the whole fallback list when a later entry is protected or kept.
         for (size_t i = 1; i < segments.size(); i++) {
             const auto segment = ToLower(segments[i]);
-            if (IsSymbolName(segment) || IsProtectedScriptName(segment) ||
-                IsExcludedFamily(segment, rt)) {
+            if (IsSymbolName(segment) || IsProtectedScriptName(segment)) {
                 return {};
             }
         }
@@ -2001,16 +1750,14 @@ DWriteReplacement SelectDWriteReplacement(std::wstring_view family,
     if (lower.empty()) {
         return {};
     }
-    const auto* font = SelectReplacement(lower, rt, latePass);
-    if (!font || font->dwFamily.empty() ||
-        IsProtectedFamily(lower, DEFAULT_CHARSET, false, rt,
-                          font != &rt.defaultFont)) {
+    const auto& font = rt.defaultFont;
+    const bool target = IsTargetFamily(lower, font);
+    if (font.dwFamily.empty() || (!target && !IsShellFamily(lower)) ||
+        IsProtectedFamily(lower, DEFAULT_CHARSET, false)) {
         return {};
     }
-    float scale = rt.settings.fontScale != 100 && !IsTargetFamily(lower, *font)
-                      ? rt.settings.fontScale / 100.0f
-                      : 1.0f;
-    return {font, NamedFontWeight(lower), scale};
+    const float scale = target ? 1.0f : rt.settings.fontScale / 100.0f;
+    return {&font, NamedFontWeight(lower), scale};
 }
 
 std::shared_ptr<const Runtime> GetDirectWriteRuntime(PCWSTR family) {
@@ -2206,7 +1953,7 @@ HRESULT STDMETHODCALLTYPE MapCharacters_Hook(
     try {
         auto rt = GetDirectWriteRuntime(family);
         const auto [font, namedWeight, sizeScale] =
-            rt ? SelectDWriteReplacement(family, *rt, true) : DWriteReplacement{};
+            rt ? SelectDWriteReplacement(family, *rt) : DWriteReplacement{};
         if (font && length && mappedLength && mappedFont && scale) {
             InternalScope scope;
             auto* target = GetMappingCollection(collection, *font, *rt);
@@ -2252,7 +1999,7 @@ HRESULT STDMETHODCALLTYPE MapCharacters1_Hook(
     try {
         auto rt = GetDirectWriteRuntime(family);
         const auto [font, namedWeight, sizeScale] =
-            rt ? SelectDWriteReplacement(family, *rt, true) : DWriteReplacement{};
+            rt ? SelectDWriteReplacement(family, *rt) : DWriteReplacement{};
         if (font && length && (!axisCount || axisValues) && mappedLength &&
             mappedFace && scale) {
             InternalScope scope;
@@ -3007,17 +2754,8 @@ void InstallDirectWriteHooks(const Runtime& rt) {
 
     ComPtr<IDWriteTextFormat> testFormat;
     ComPtr<IDWriteTextLayout> testLayout;
-    const auto* testFamily = &rt.defaultFont.dwFamily;
-    if (testFamily->empty()) {
-        for (const auto& rule : rt.fontRules) {
-            if (!rule.replacement.dwFamily.empty()) {
-                testFamily = &rule.replacement.dwFamily;
-                break;
-            }
-        }
-    }
     if (SUCCEEDED(g_dwFactory->CreateTextFormat(
-            testFamily->c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            rt.defaultFont.dwFamily.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f,
             L"en-us", testFormat.GetAddressOf())) &&
         SUCCEEDED(g_dwFactory->CreateTextLayout(
