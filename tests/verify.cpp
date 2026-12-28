@@ -223,6 +223,63 @@ bool TestClassicText() {
     return true;
 }
 
+// Exercise a real control without loading the module into a shell process.
+bool TestControlUpdates() {
+    Preferences prefs;
+    prefs.families[L"General.FontFamily"] = L"Arial";
+    HWND label = CreateWindowExW(0, L"STATIC", L"Documents 01", WS_POPUP | SS_LEFT, 0, 0,
+                                 320, 60, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(label);
+    HDC dc = GetDC(label);
+    CHECK(dc);
+    classic::g_origGetTextExtentPoint32W = GetTextExtentPoint32W;
+    sizing::g_origCreateFontIndirectW = CreateFontIndirectW;
+    sizing::g_origGetObjectW = GetObjectW;
+    sizing::g_origDeleteObject = DeleteObject;
+    LOGFONTW request{};
+    request.lfHeight = -20;
+    request.lfWeight = FW_NORMAL;
+    request.lfCharSet = DEFAULT_CHARSET;
+    wcscpy_s(request.lfFaceName, L"Segoe UI");
+    wchar_t text[32]{};
+    const int length = GetWindowTextW(label, text, 32);
+    CHECK(length > 0);
+
+    SIZE baseline{};
+    for (int scale : {0, 110, 125, 0}) {
+        prefs.numbers[L"ExplorerClassic.Enabled"] = scale != 0;
+        prefs.numbers[L"ExplorerClassic.TextSize"] = scale;
+        PublishRuntime(BuildRuntime(prefs.Read(L"explorer.exe"), true));
+        HFONT font = sizing::CreateFontIndirectW_Hook(&request);
+        CHECK(font);
+        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+        CHECK(reinterpret_cast<HFONT>(SendMessageW(label, WM_GETFONT, 0, 0)) == font);
+        auto old = SelectObject(dc, font);
+        CHECK(old && old != HGDI_ERROR);
+        LOGFONTW actual{};
+        CHECK(GetObjectW(font, sizeof(actual), &actual) == sizeof(actual));
+        CHECK(actual.lfHeight == (scale ? -20 * scale / 100 : -20));
+        SIZE size{};
+        CHECK(classic::GetTextExtentPoint32W_Hook(dc, text, length, &size));
+        CHECK(GetCurrentObject(dc, OBJ_FONT) == font);
+        if (!baseline.cy) {
+            CHECK(size.cx > 0 && size.cy > 0);
+            baseline = size;
+        } else if (!scale) {
+            CHECK(size.cx == baseline.cx && size.cy == baseline.cy);
+        }
+        CHECK(sizing::GetObjectW_Hook(font, sizeof(request), &request) == sizeof(request));
+        CHECK(request.lfHeight == -20);
+        SelectObject(dc, old);
+        SendMessageW(label, WM_SETFONT, 0, FALSE);
+        CHECK(sizing::DeleteObject_Hook(font) && sizing::g_originalSizes.empty());
+    }
+    PublishRuntime(nullptr);
+    ReleaseDC(label, dc);
+    CHECK(DestroyWindow(label));
+    return true;
+}
+
 bool TestModernText() {
     Preferences prefs;
     prefs.families[L"General.FontFamily"] = L"Arial";
@@ -263,14 +320,14 @@ int main() {
         return 1;
     }
     const bool ok = TestAreas() && TestSettingBoundaries() && TestFontSelection() &&
-                    TestClassicText() && TestModernText();
+                    TestClassicText() && TestControlUpdates() && TestModernText();
     PublishRuntime(nullptr);
     g_dwFactory->Release();
     g_dwFactory = nullptr;
     FreeLibrary(g_dwModule);
     if (ok) {
         std::puts(
-            "PASS defaults, bounds, area overrides, font selection, GDI, DirectWrite and glyph "
+            "PASS defaults, bounds, area overrides, font selection, control updates, GDI, DirectWrite and glyph "
             "protection");
     }
     return ok ? 0 : 1;
