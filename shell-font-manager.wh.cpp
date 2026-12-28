@@ -2,7 +2,7 @@
 // @id              shell-font-manager
 // @name            Shell Font Manager
 // @description     分区调整系统界面字体、字重和字号，支持资源管理器和桌面图标
-// @version         1.1.0
+// @version         1.1.1
 // @author          Alexinst
 // @github          https://github.com/Alexinst
 // @homepage        https://github.com/Alexinst/shell-font-manager
