@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              shell-font-manager
 // @name            Shell Font Manager
-// @description     分区调整系统界面字体、字重和字号，支持资源管理器和桌面图标
-// @version         1.1.1
+// @description     统一设置系统界面的字体、常规字重、粗体字重和字号
+// @version         1.1.2
 // @author          Alexinst
 // @github          https://github.com/Alexinst
 // @homepage        https://github.com/Alexinst/shell-font-manager
@@ -21,9 +21,9 @@
 /*
 # Shell Font Manager
 
-填写全局字体家族名，或单独为某个分区指定已安装的字体。两处都留空时，该区保留原字体、字重和字号。
+桌面、资源管理器、任务栏、开始菜单、设置和搜索共用一套字体设置。字体家族留空时，系统保留原字体、字重和字号。
 
-资源管理器的列表、左侧导航和桌面图标共用经典控件设置。地址栏和工具栏使用现代控件设置。部分自绘文字和网页内容可能不受影响。
+应用请求的字重低于 600 时使用常规字重，达到 600 时使用粗体字重。部分自绘文字和网页内容可能不受影响。
 
 避免同时启用作用范围重叠的字体模块。保存后可新开窗口查看效果。若桌面仍使用旧字号，等文件操作结束后再手动重启资源管理器。
 
@@ -36,94 +36,19 @@ Credits to Gabriela Cristei (Explorer Font Changer) and wodenwhel (Explorer Font
 // ==WindhawkModSettings==
 /*
 - General:
-  - FontFamily: ""
-    $name: 全局字体家族
-    $description: 填写已安装的字体家族名。全局和分区均留空的区域保持原样。
-  - FontWeight: 0
+  - FontFamily: "GN Sans"
+    $name: 字体家族
+    $description: 填写已安装的字体家族名，留空停用替换。
+  - FontWeight: 500
     $name: 常规字重
-    $description: 0 沿用应用字重，100 至 900 指定字重。实际效果取决于字体支持的字重。
+    $description: 用于原字重低于 600 的文字。可设置 100 至 900。
+  - BoldWeight: 700
+    $name: 粗体字重
+    $description: 用于原字重达到 600 的文字。可设置 100 至 900。
   - TextSize: 100
-    $name: 默认字号（%）
-    $description: 100 保持原大小，可调范围 75 至 200。分区字号为 0 时继承这里的值。
-  - ForceBaseWeight: false
-    $name: 粗体也使用指定字重
-    $description: 建议关闭，保留应用原有的标题和正文层次。
-  $name: 全局默认值
-- ExplorerClassic:
-  - Enabled: true
-    $name: 启用此区域
-    $description: 适用于 explorer.exe 的传统 GDI 文字。可单独设置桌面图标和文件列表共用的字号。
-  - FontFamily: ""
-    $name: 字体家族
-    $description: 留空继承全局字体。若指定字体不可用，保留原字体。
-  - FontWeight: -1
-    $name: 字重
-    $description: -1 继承全局，0 沿用应用，100 至 900 指定字重。
-  - TextSize: 0
-    $name: 字号（%）
-    $description: 0 继承全局，100 保留原字号，可调范围 75 至 200。字号过大可能截断。
-  $name: 资源管理器列表、左侧导航与桌面图标
-- ExplorerModern:
-  - Enabled: true
-    $name: 启用此区域
-    $description: 适用于 explorer.exe 的 DirectWrite 文字，包括部分地址栏、工具栏和任务栏文字。
-  - FontFamily: ""
-    $name: 字体家族
-    $description: 留空继承全局字体。若指定字体不可用，保留原字体。
-  - FontWeight: -1
-    $name: 字重
-    $description: -1 继承全局，0 沿用应用，100 至 900 指定字重。
-  - TextSize: 0
-    $name: 字号（%）
-    $description: 0 继承全局，100 保留原字号，可调范围 75 至 200。字号过大可能截断。
-  $name: 资源管理器顶部与现代控件
-- SettingsApp:
-  - Enabled: true
-    $name: 启用此区域
-    $description: 适用于 SystemSettings.exe，包含设置页及侧栏。
-  - FontFamily: ""
-    $name: 字体家族
-    $description: 留空继承全局字体。若指定字体不可用，保留原字体。
-  - FontWeight: -1
-    $name: 字重
-    $description: -1 继承全局，0 沿用应用，100 至 900 指定字重。
-  - TextSize: 0
-    $name: 字号（%）
-    $description: 0 继承全局，100 保留原字号，可调范围 75 至 200。字号过大可能截断。
-  $name: Windows 设置
-- StartMenu:
-  - Enabled: true
-    $name: 启用此区域
-    $description: 适用于 StartMenuExperienceHost.exe。
-  - FontFamily: ""
-    $name: 字体家族
-    $description: 留空继承全局字体。若指定字体不可用，保留原字体。
-  - FontWeight: -1
-    $name: 字重
-    $description: -1 继承全局，0 沿用应用，100 至 900 指定字重。
-  - TextSize: 0
-    $name: 字号（%）
-    $description: 0 继承全局，100 保留原字号，可调范围 75 至 200。字号过大可能截断。
-  $name: 开始菜单
-- OtherShell:
-  - Enabled: true
-    $name: 启用此区域
-    $description: 适用于 SearchHost、ShellExperienceHost、ShellHost 和 TextInputHost。网页内容可能不变。
-  - FontFamily: ""
-    $name: 字体家族
-    $description: 留空继承全局字体。若指定字体不可用，保留原字体。
-  - FontWeight: -1
-    $name: 字重
-    $description: -1 继承全局，0 沿用应用，100 至 900 指定字重。
-  - TextSize: 0
-    $name: 字号（%）
-    $description: 0 继承全局，100 保留原字号，可调范围 75 至 200。字号过大可能截断。
-  $name: 搜索、通知与输入界面
-- Rendering:
-  - RefreshWindows: true
-    $name: 保存后通知窗口更新字体
-    $description: 仅通知现有控件更新，不自动重启进程。
-  $name: 刷新
+    $name: 字号缩放（%）
+    $description: 100 保持原字号，可设置 75 至 200。
+  $name: 全局字体
 */
 // ==/WindhawkModSettings==
 
@@ -287,38 +212,19 @@ constexpr const wchar_t* kProtectedScriptFamilies[] = {
     L"Arial Unicode MS",
 };
 
-struct FontStyle {
-    std::wstring family;
-    int weight = 0;
-    int scale = 100;
-};
-
-struct AreaSettings {
-    bool enabled = false;
-    FontStyle style;
-
-    bool IsDisabled() const {
-        // An empty family also leaves the application's weight and size unchanged.
-        return !enabled || style.family.empty();
-    }
-};
-
 struct Settings {
-    AreaSettings gdi;
-    AreaSettings directWrite;
+    std::wstring family;
+    int weight = 500;
+    int boldWeight = 700;
+    int scale = 100;
     bool explorer = false;
-    bool forceBaseWeight = false;
-    bool refreshWindows = true;
 
     bool IsDisabled() const {
-        return gdi.IsDisabled() && directWrite.IsDisabled();
+        return family.empty();
     }
 
-    int ResolveWeight(int original, const FontStyle& style) const {
-        if (!style.weight || (original >= FW_SEMIBOLD && !forceBaseWeight)) {
-            return original;
-        }
-        return style.weight;
+    int ResolveWeight(float original) const {
+        return original >= FW_SEMIBOLD ? boldWeight : weight;
     }
 };
 
@@ -496,7 +402,7 @@ bool IsSupportedShellProcess(std::wstring_view name) {
     return false;
 }
 
-// Area settings
+// Global settings
 
 std::wstring FirstFontFamily(std::wstring_view value) {
     auto parts = SplitList(value);
@@ -504,50 +410,21 @@ std::wstring FirstFontFamily(std::wstring_view value) {
     return parts.empty() ? L"" : std::move(parts.front());
 }
 
-int NormalizeFontWeight(int weight) {
-    return weight == 0 ? 0 : std::clamp(weight, 100, 900);
-}
-
-int NormalizeFontScale(int value, int fallback) {
-    return value <= 0 ? fallback : std::clamp(value, 75, 200);
-}
-
-PCWSTR MainAreaKey(std::wstring_view processName) {
-    if (EqualsCI(processName, L"explorer.exe")) {
-        return L"ExplorerModern";
-    }
-    if (EqualsCI(processName, L"SystemSettings.exe")) {
-        return L"SettingsApp";
-    }
-    if (EqualsCI(processName, L"StartMenuExperienceHost.exe")) {
-        return L"StartMenu";
-    }
-    return L"OtherShell";
-}
-
 template <class Number, class Text>
 Settings ReadShellSettings(std::wstring_view processName, Number number, Text text) {
-    const FontStyle defaults{FirstFontFamily(text(L"General.FontFamily")),
-                             NormalizeFontWeight(number(L"General.FontWeight")),
-                             NormalizeFontScale(number(L"General.TextSize"), 100)};
-
-    auto readArea = [&](const std::wstring& prefix) {
-        auto family = FirstFontFamily(text((prefix + L".FontFamily").c_str()));
-        const int weight = number((prefix + L".FontWeight").c_str());
-        const int scale = number((prefix + L".TextSize").c_str());
-        return AreaSettings{number((prefix + L".Enabled").c_str()) != 0,
-                            {family.empty() ? defaults.family : std::move(family),
-                             weight < 0 ? defaults.weight : NormalizeFontWeight(weight),
-                             NormalizeFontScale(scale, defaults.scale)}};
-    };
-
     Settings settings;
+    settings.family = FirstFontFamily(text(L"General.FontFamily"));
+    auto readWeight = [&](PCWSTR key, int defaultWeight) {
+        const int weight = number(key);
+        return weight > 0 ? std::clamp(weight, 100, 900) : defaultWeight;
+    };
+    settings.weight = readWeight(L"General.FontWeight", settings.weight);
+    settings.boldWeight = readWeight(L"General.BoldWeight", settings.boldWeight);
+    const int scale = number(L"General.TextSize");
+    if (scale > 0) {
+        settings.scale = std::clamp(scale, 75, 200);
+    }
     settings.explorer = EqualsCI(processName, L"explorer.exe");
-    settings.directWrite = readArea(MainAreaKey(processName));
-    // Only Explorer exposes a separate area for classic controls.
-    settings.gdi = settings.explorer ? readArea(L"ExplorerClassic") : settings.directWrite;
-    settings.forceBaseWeight = number(L"General.ForceBaseWeight") != 0;
-    settings.refreshWindows = number(L"Rendering.RefreshWindows") != 0;
     return settings;
 }
 
@@ -745,13 +622,13 @@ int SourceWeight(int namedWeight, int requestedWeight) {
 }
 
 int ChooseGdiWeight(int originalWeight, const Runtime& rt) {
-    return rt.settings.ResolveWeight(originalWeight, rt.settings.gdi.style);
+    return rt.settings.ResolveWeight(originalWeight);
 }
 
 DWRITE_FONT_WEIGHT ChooseDWriteWeight(DWRITE_FONT_WEIGHT originalWeight, int namedWeight,
                                       const Runtime& rt) {
-    return static_cast<DWRITE_FONT_WEIGHT>(rt.settings.ResolveWeight(
-        SourceWeight(namedWeight, originalWeight), rt.settings.directWrite.style));
+    return static_cast<DWRITE_FONT_WEIGHT>(
+        rt.settings.ResolveWeight(SourceWeight(namedWeight, originalWeight)));
 }
 
 // Logging
@@ -759,12 +636,12 @@ DWRITE_FONT_WEIGHT ChooseDWriteWeight(DWRITE_FONT_WEIGHT originalWeight, int nam
 void LogInitInfo(const Runtime& rt, const std::wstring& processName) {
     Wh_Log(L"Shell Font Manager in %s", processName.c_str());
     Wh_Log(L"DirectWrite family='%s' weight=%d size=%d%% active=%d",
-           rt.defaultFont.dwFamily.c_str(), rt.settings.directWrite.style.weight,
-           rt.settings.directWrite.style.scale, rt.dwValid);
+           rt.defaultFont.dwFamily.c_str(), rt.settings.weight,
+           rt.settings.scale, rt.dwValid);
     Wh_Log(L"GDI regular='%s' bold='%s' weight=%d size=%d%% active=%d",
            GdiFaceForWeight(rt.defaultFont, FW_NORMAL).c_str(),
-           GdiFaceForWeight(rt.defaultFont, FW_BOLD).c_str(), rt.settings.gdi.style.weight,
-           rt.settings.gdi.style.scale, rt.gdiValid);
+           GdiFaceForWeight(rt.defaultFont, FW_BOLD).c_str(), rt.settings.weight,
+           rt.settings.scale, rt.gdiValid);
     Wh_Log(
         L"Known limits: WebView2 content and layout ranges with custom font "
         L"collections lacking the target family. DWM title bars are outside this module.");
@@ -1069,37 +946,25 @@ std::shared_ptr<Runtime> BuildRuntime(Settings settings, bool refreshFonts) {
     runtime->settings = std::move(settings);
 
     ComPtr<IDWriteFontCollection>& collection = runtime->dwCollection;
-    if (!runtime->settings.directWrite.IsDisabled() && g_dwFactory &&
+    if (g_dwFactory &&
         FAILED(g_dwFactory->GetSystemFontCollection(collection.GetAddressOf(), refreshFonts))) {
         Wh_Log(L"Could not read the DirectWrite system font collection");
     }
-    GdiFontCatalog catalog(!runtime->settings.gdi.IsDisabled());
+    GdiFontCatalog catalog(true);
     if (catalog.dc) {
         EnumerateGdiFonts(catalog);
-    } else if (!runtime->settings.gdi.IsDisabled()) {
+    } else {
         Wh_Log(L"Could not create a device context for GDI font resolution");
     }
-    // There is one default font per renderer. Explorer can choose independent
-    // classic and modern families. Do not test a GDI-only family in DirectWrite.
     auto& font = runtime->defaultFont;
-    const auto& cfg = runtime->settings;
-    font.family = cfg.directWrite.style.family;
-    if (!cfg.directWrite.IsDisabled()) {
-        runtime->dwValid =
-            ResolveDWriteFamily(font, collection.Get(), cfg.directWrite.style.weight);
-        if (!runtime->dwValid) {
-            runtime->missingDwFamilies.push_back(font.family);
-        }
+    font.family = runtime->settings.family;
+    runtime->dwValid = ResolveDWriteFamily(font, collection.Get(), runtime->settings.weight);
+    if (!runtime->dwValid) {
+        runtime->missingDwFamilies.push_back(font.family);
     }
-    if (!cfg.gdi.IsDisabled()) {
-        ReplacementFont classic;
-        classic.family = cfg.gdi.style.family;
-        runtime->gdiValid = ResolveGdiFaces(classic, catalog);
-        if (runtime->gdiValid) {
-            font.gdiFaces = std::move(classic.gdiFaces);
-        } else {
-            runtime->missingGdiFamilies.push_back(classic.family);
-        }
+    runtime->gdiValid = ResolveGdiFaces(font, catalog);
+    if (!runtime->gdiValid) {
+        runtime->missingGdiFamilies.push_back(font.family);
     }
     return runtime;
 }
@@ -1177,10 +1042,10 @@ void ApplyGdiFaceDecision(const Runtime& rt, const std::wstring& face, BYTE char
     // derived from an existing replacement already has the scaled size, and
     // fonts selected before the mod loaded keep theirs while drawing.
     // A dialog always asks for its own font, so its size isn't scaled yet.
-    if (use != GdiFontUse::draw && rt.settings.gdi.style.scale != 100 &&
+    if (use != GdiFontUse::draw && rt.settings.scale != 100 &&
         (use == GdiFontUse::dialog || !IsTargetFamily(lower, font))) {
-        int newHeight = ScaleFontDimension(height, rt.settings.gdi.style.scale);
-        int newWidth = ScaleFontDimension(width, rt.settings.gdi.style.scale);
+        int newHeight = ScaleFontDimension(height, rt.settings.scale);
+        int newWidth = ScaleFontDimension(width, rt.settings.scale);
         if (newHeight != height || newWidth != width) {
             height = newHeight;
             width = newWidth;
@@ -1608,12 +1473,15 @@ using MapCharacters1_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteFontFallback1*,
 
 using SetFontFamilyName_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteTextLayout*, const WCHAR*,
                                                         DWRITE_TEXT_RANGE);
+using SetFontWeight_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteTextLayout*, DWRITE_FONT_WEIGHT,
+                                                    DWRITE_TEXT_RANGE);
 
 CreateTextFormat_t g_origCreateTextFormat = nullptr;
 CreateTextFormat6_t g_origCreateTextFormat6 = nullptr;
 MapCharacters_t g_origMapCharacters = nullptr;
 MapCharacters1_t g_origMapCharacters1 = nullptr;
 SetFontFamilyName_t g_origSetFontFamilyName = nullptr;
+SetFontWeight_t g_origSetFontWeight = nullptr;
 
 struct DWriteReplacement {
     const ReplacementFont* font = nullptr;
@@ -1652,7 +1520,7 @@ DWriteReplacement SelectDWriteReplacement(std::wstring_view family, const Runtim
         IsProtectedFamily(lower, DEFAULT_CHARSET, false)) {
         return {};
     }
-    const float scale = target ? 1.0f : rt.settings.directWrite.style.scale / 100.0f;
+    const float scale = target ? 1.0f : rt.settings.scale / 100.0f;
     return {&font, NamedFontWeight(lower), scale};
 }
 
@@ -1678,9 +1546,6 @@ std::vector<DWRITE_FONT_AXIS_VALUE> ChooseDWriteAxes(const DWRITE_FONT_AXIS_VALU
     if (axisCount) {
         axes.assign(axisValues, axisValues + axisCount);
     }
-    if (rt.settings.directWrite.style.weight == 0 && !namedWeight) {
-        return axes;
-    }
     auto weightAxis = std::find_if(axes.begin(), axes.end(), [](const auto& axis) {
         return axis.axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT;
     });
@@ -1692,10 +1557,7 @@ std::vector<DWRITE_FONT_AXIS_VALUE> ChooseDWriteAxes(const DWRITE_FONT_AXIS_VALU
         if (namedWeight && (weightAxis->value == 0.0f || weightAxis->value == 400.0f)) {
             weightAxis->value = static_cast<float>(namedWeight);
         }
-        if (rt.settings.directWrite.style.weight &&
-            (rt.settings.forceBaseWeight || weightAxis->value < 600.0f)) {
-            weightAxis->value = static_cast<float>(rt.settings.directWrite.style.weight);
-        }
+        weightAxis->value = static_cast<float>(rt.settings.ResolveWeight(weightAxis->value));
     }
     return axes;
 }
@@ -1918,9 +1780,6 @@ HRESULT STDMETHODCALLTYPE MapCharacters1_Hook(IDWriteFontFallback1* self,
 // each weight run in the range, using the same rules as text formats.
 void ApplyLayoutWeight(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range, int namedWeight,
                        const Runtime& rt) {
-    if (!rt.settings.directWrite.style.weight && (!namedWeight || namedWeight == FW_NORMAL)) {
-        return;
-    }
     const UINT64 end = static_cast<UINT64>(range.startPosition) + range.length;
     for (UINT64 position = range.startPosition; position < end;) {
         DWRITE_FONT_WEIGHT current{};
@@ -2032,6 +1891,117 @@ HRESULT STDMETHODCALLTYPE SetFontFamilyName_Hook(IDWriteTextLayout* self, const 
         // Fall back to the family's original value.
     }
     return g_origSetFontFamilyName(self, family, range);
+}
+
+using LayoutAxes_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteTextLayout4*,
+    const DWRITE_FONT_AXIS_VALUE*, UINT32, DWRITE_TEXT_RANGE);
+using FormatAxes_t = HRESULT(STDMETHODCALLTYPE*)(IDWriteTextFormat3*,
+    const DWRITE_FONT_AXIS_VALUE*, UINT32);
+LayoutAxes_t g_origLayoutAxes = nullptr;
+FormatAxes_t g_origFormatAxes = nullptr;
+
+// XAML 可在排版后重设字重。按字体家族拆分范围，避免改动混在正文中的图标。
+template <typename Apply>
+HRESULT ApplyByFamily(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range,
+                      const std::wstring& target, Apply apply) {
+    if (range.length == 0 || range.length > UINT32_MAX - range.startPosition) {
+        return apply(false, range);
+    }
+    const UINT32 end = range.startPosition + range.length;
+    for (UINT32 pos = range.startPosition; pos < end;) {
+        DWRITE_TEXT_RANGE run{};
+        UINT32 length = 0;
+        if (FAILED(layout->GetFontFamilyNameLength(pos, &length, &run)) ||
+            run.startPosition > pos || run.length <= pos - run.startPosition) {
+            return apply(false, {pos, end - pos});
+        }
+        const UINT32 count = std::min(end - pos, run.length - (pos - run.startPosition));
+        WCHAR family[LF_FULLFACESIZE];
+        const bool useTarget = length == target.size() && length < std::size(family) &&
+            SUCCEEDED(layout->GetFontFamilyName(pos, family, std::size(family))) &&
+            EqualsCI(family, target);
+        HRESULT hr = apply(useTarget, {pos, count});
+        if (FAILED(hr)) {
+            return hr;
+        }
+        pos += count;
+    }
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE SetFontWeight_Hook(IDWriteTextLayout* self, DWRITE_FONT_WEIGHT weight,
+                                             DWRITE_TEXT_RANGE range) {
+    auto rt = t_internal ? nullptr : GetRuntimeSnapshot();
+    if (!rt || !rt->dwValid || weight < 1 || weight > 999) {
+        return g_origSetFontWeight(self, weight, range);
+    }
+    const auto mapped = ChooseDWriteWeight(weight, 0, *rt);
+    if (mapped == weight) {
+        return g_origSetFontWeight(self, weight, range);
+    }
+    InternalScope scope;
+    return ApplyByFamily(self, range, rt->defaultFont.dwFamily,
+        [&](bool target, DWRITE_TEXT_RANGE run) {
+            return g_origSetFontWeight(self, target ? mapped : weight, run);
+        });
+}
+
+// 显式 wght 轴可以优先于 SetFontWeight。保留轴列表中的其他值和调用方的清空操作。
+std::unique_ptr<DWRITE_FONT_AXIS_VALUE[]> MapExplicitWeight(
+    const DWRITE_FONT_AXIS_VALUE* axes, UINT32 count, const Settings& settings) {
+    if (!axes) {
+        return nullptr;
+    }
+    for (UINT32 i = 0; i < count; ++i) {
+        if (axes[i].axisTag != DWRITE_FONT_AXIS_TAG_WEIGHT) {
+            continue;
+        }
+        const float mapped = static_cast<float>(settings.ResolveWeight(axes[i].value));
+        if (mapped == axes[i].value) {
+            return nullptr;
+        }
+        auto copy = std::unique_ptr<DWRITE_FONT_AXIS_VALUE[]>(
+            new (std::nothrow) DWRITE_FONT_AXIS_VALUE[count]);
+        if (copy) {
+            std::copy_n(axes, count, copy.get());
+            copy[i].value = mapped;
+        }
+        return copy;
+    }
+    return nullptr;
+}
+
+HRESULT STDMETHODCALLTYPE LayoutAxes_Hook(IDWriteTextLayout4* self,
+    const DWRITE_FONT_AXIS_VALUE* axes, UINT32 count, DWRITE_TEXT_RANGE range) {
+    auto rt = t_internal ? nullptr : GetRuntimeSnapshot();
+    if (!rt || !rt->dwValid) {
+        return g_origLayoutAxes(self, axes, count, range);
+    }
+    InternalScope scope;
+    auto mapped = MapExplicitWeight(axes, count, rt->settings);
+    if (!mapped) {
+        return g_origLayoutAxes(self, axes, count, range);
+    }
+    return ApplyByFamily(self, range, rt->defaultFont.dwFamily,
+        [&](bool target, DWRITE_TEXT_RANGE run) {
+            return g_origLayoutAxes(self, target ? mapped.get() : axes, count, run);
+        });
+}
+
+HRESULT STDMETHODCALLTYPE FormatAxes_Hook(IDWriteTextFormat3* self,
+    const DWRITE_FONT_AXIS_VALUE* axes, UINT32 count) {
+    auto rt = t_internal ? nullptr : GetRuntimeSnapshot();
+    if (!rt || !rt->dwValid) {
+        return g_origFormatAxes(self, axes, count);
+    }
+    InternalScope scope;
+    WCHAR family[LF_FULLFACESIZE];
+    if (FAILED(self->GetFontFamilyName(family, std::size(family))) ||
+        !EqualsCI(family, rt->defaultFont.dwFamily)) {
+        return g_origFormatAxes(self, axes, count);
+    }
+    auto mapped = MapExplicitWeight(axes, count, rt->settings);
+    return g_origFormatAxes(self, mapped ? mapped.get() : axes, count);
 }
 
 // Hook registration helpers
@@ -2155,7 +2125,7 @@ int ScalePercent() {
     if (!rt || !rt->settings.explorer || !rt->gdiValid) {
         return 100;
     }
-    return rt->settings.gdi.style.scale;
+    return rt->settings.scale;
 }
 
 // Above zero inside a creation hook, so a nested CreateFont* call, and the
@@ -2349,10 +2319,12 @@ public:
         }
         current.lfWeight =
             std::max<LONG>(current.lfWeight, policy::FaceNameWeight(current.lfFaceName));
-        current.lfWeight = ChooseGdiWeight(current.lfWeight, *rt);
+        const LONG originalWeight = current.lfWeight;
+        current.lfWeight = ChooseGdiWeight(originalWeight, *rt);
         const auto& selected = GdiFaceForWeight(rt->defaultFont, current.lfWeight);
         if (selected.empty() || selected.size() >= LF_FACESIZE ||
-            policy::IsProtectedFace(selected.c_str()) || EqualsCI(current.lfFaceName, selected)) {
+            policy::IsProtectedFace(selected.c_str()) ||
+            (originalWeight == current.lfWeight && EqualsCI(current.lfFaceName, selected))) {
             return;
         }
         wcscpy_s(face, selected.c_str());
@@ -2700,7 +2672,7 @@ bool Install() {
 // Renderer hook installation
 
 void InstallGdiHooks(const Runtime& rt) {
-    if (rt.settings.gdi.IsDisabled() || g_gdiHooksInstalled) {
+    if (rt.settings.IsDisabled() || g_gdiHooksInstalled) {
         return;
     }
     if (!rt.gdiValid) {
@@ -2711,7 +2683,7 @@ void InstallGdiHooks(const Runtime& rt) {
     if (rt.settings.explorer) {
         g_gdiHooksInstalled = explorer_gdi::Install();
         Wh_Log(L"Explorer classic area GDI=%d, size=%d%%", g_gdiHooksInstalled,
-               rt.settings.gdi.style.scale);
+               rt.settings.scale);
         return;
     }
     HMODULE gdi32 = GetModuleHandleW(L"gdi32.dll");
@@ -2744,7 +2716,7 @@ void InstallGdiHooks(const Runtime& rt) {
 }
 
 void InstallDirectWriteHooks(const Runtime& rt) {
-    if (rt.settings.directWrite.IsDisabled() || g_dwHooksInstalled) {
+    if (rt.settings.IsDisabled() || g_dwHooksInstalled) {
         return;
     }
     if (!rt.dwValid || !g_dwFactory) {
@@ -2767,6 +2739,17 @@ void InstallDirectWriteHooks(const Runtime& rt) {
                                                 testLayout.GetAddressOf()))) {
         auto** layoutVtable = *reinterpret_cast<void***>(testLayout.Get());
         InstallVtableHook(layoutVtable, 31, SetFontFamilyName_Hook, &g_origSetFontFamilyName);
+        InstallVtableHook(layoutVtable, 32, SetFontWeight_Hook, &g_origSetFontWeight);
+        ComPtr<IDWriteTextLayout4> layout4;
+        if (SUCCEEDED(testLayout.As(&layout4))) {
+            auto** methods = *reinterpret_cast<void***>(layout4.Get());
+            InstallVtableHook(methods, 84, LayoutAxes_Hook, &g_origLayoutAxes);
+        }
+        ComPtr<IDWriteTextFormat3> format3;
+        if (SUCCEEDED(testFormat.As(&format3))) {
+            auto** methods = *reinterpret_cast<void***>(format3.Get());
+            InstallVtableHook(methods, 38, FormatAxes_Hook, &g_origFormatAxes);
+        }
     } else {
         Wh_Log(L"Could not create a DirectWrite layout to install font hooks");
     }
@@ -2835,7 +2818,6 @@ bool CreateDWriteFactory() {
 
 // Refreshing open windows
 
-std::atomic<bool> g_refreshWindows{false};
 
 using GetWindowThreadProcessId_t = decltype(&GetWindowThreadProcessId);
 
@@ -3127,9 +3109,7 @@ DWORD WINAPI FollowUpThread(void* param) {
                     // Keep looking for the rest.
                     attempt = 0;
                 }
-                if (g_refreshWindows) {
-                    *windows = RefreshOpenWindows();
-                }
+                *windows = RefreshOpenWindows();
                 continue;
             }
             WindowRefresher refresher;
@@ -3216,10 +3196,7 @@ BOOL Wh_ModInit() {
             Wh_Log(L"Font replacement is off in '%s'", processName.c_str());
             return FALSE;
         }
-        g_refreshWindows = settings.refreshWindows;
-        if (!settings.directWrite.IsDisabled()) {
-            CreateDWriteFactory();
-        }
+        CreateDWriteFactory();
         runtime = BuildRuntime(std::move(settings), false);
     } catch (...) {
         Wh_Log(L"Exception while resolving fonts; mod will stay pass-through");
@@ -3254,7 +3231,7 @@ void Wh_ModAfterInit() {
     if (!GetRuntimeSnapshot()) {
         return;
     }
-    StartFollowUp(g_refreshWindows ? RefreshOpenWindows() : std::vector<HWND>());
+    StartFollowUp(RefreshOpenWindows());
 }
 
 // The follow-up thread can install hooks, which isn't allowed after this.
@@ -3270,7 +3247,6 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     Wh_Log(L"Settings changed; rebuilding runtime");
     StopFollowUp();
     auto processName = GetProcessBaseName();
-    g_refreshWindows = Wh_GetIntSetting(L"Rendering.RefreshWindows") != 0;
     std::shared_ptr<Runtime> runtime;
     try {
         if (!IsSupportedShellProcess(processName)) {
@@ -3284,7 +3260,7 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
             Wh_Log(L"Font replacement is off in '%s'; unloading", processName.c_str());
             return FALSE;
         }
-        if (!settings.directWrite.IsDisabled() && !g_dwFactory) {
+        if (!g_dwFactory) {
             CreateDWriteFactory();
         }
         runtime = BuildRuntime(std::move(settings), true);
@@ -3296,15 +3272,7 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
         return TRUE;
     }
     ApplyRuntime(runtime, processName);
-    std::vector<HWND> busyWindows;
-    if (g_refreshWindows) {
-        busyWindows = RefreshOpenWindows();
-    } else {
-        Wh_Log(
-            L"Settings applied. Existing text may keep the old font until the "
-            L"app creates it again; reopen the app for a full refresh.");
-    }
-    StartFollowUp(std::move(busyWindows));
+    StartFollowUp(RefreshOpenWindows());
     return TRUE;
 }
 
@@ -3316,9 +3284,7 @@ void Wh_ModUninit() {
     g_dwHooksInstalled = false;
     // Windhawk has removed the hooks, so refreshed windows get their
     // original fonts back.
-    if (g_refreshWindows) {
-        RefreshOpenWindows();
-    }
+    RefreshOpenWindows();
     if (g_dwFactory) {
         g_dwFactory->Release();
         g_dwFactory = nullptr;

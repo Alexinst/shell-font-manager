@@ -18,127 +18,79 @@ namespace classic = explorer_gdi;
 namespace sizing = explorer_gdi::sizing;
 
 struct Preferences {
-    std::unordered_map<std::wstring, int> numbers = {{L"General.FontWeight", 0},
-                                                     {L"General.TextSize", 100},
-                                                     {L"General.ForceBaseWeight", 0},
-                                                     {L"Rendering.RefreshWindows", 1}};
-    std::unordered_map<std::wstring, std::wstring> families;
+    std::unordered_map<std::wstring, int> numbers = {{L"General.FontWeight", 500},
+                                                     {L"General.BoldWeight", 700},
+                                                     {L"General.TextSize", 100}};
+    std::wstring family;
 
-    Preferences() {
-        for (std::wstring key :
-             {L"ExplorerClassic", L"ExplorerModern", L"StartMenu", L"SettingsApp", L"OtherShell"}) {
-            numbers[key + L".Enabled"] = 1;
-            numbers[key + L".FontWeight"] = -1;
-            numbers[key + L".TextSize"] = 0;
-        }
-    }
-
-    Settings Read(PCWSTR process) {
+    Settings Read(PCWSTR process) const {
         return ReadShellSettings(
-            process, [&](PCWSTR k) { return numbers.at(k); },
-            [&](PCWSTR k) { return families[k]; });
+            process, [&](PCWSTR key) { return numbers.at(key); },
+            [&](PCWSTR key) {
+                return std::wstring_view(key) == L"General.FontFamily" ? family : L"";
+            });
     }
 };
 
-bool TestAreas() {
+bool TestGlobalSettings() {
     CHECK(IsSupportedShellProcess(L"Explorer.exe"));
-    CHECK(IsSupportedShellProcess(L"SystemSettings.exe"));
     CHECK(!IsSupportedShellProcess(L"dwm.exe"));
+    CHECK(!IsSupportedShellProcess(L"firefox.exe"));
     CHECK(!IsSupportedShellProcess(L"other.exe"));
 
     Preferences prefs;
+    prefs.family = L"  ";
     CHECK(prefs.Read(L"explorer.exe").IsDisabled());
     CHECK(prefs.Read(L"SystemSettings.exe").IsDisabled());
-    prefs.families[L"ExplorerClassic.FontFamily"] = L"Segoe UI";
-    auto config = prefs.Read(L"explorer.exe");
-    CHECK(!config.gdi.IsDisabled() && config.directWrite.IsDisabled() && !config.IsDisabled());
-    auto classicOnly = BuildRuntime(config, true);
-    CHECK(classicOnly->gdiValid && !classicOnly->dwValid);
-    CHECK(prefs.Read(L"StartMenuExperienceHost.exe").IsDisabled());
-
-    prefs.families[L"General.FontFamily"] = L"Arial";
-    prefs.numbers[L"General.FontWeight"] = 500;
-    prefs.numbers[L"General.TextSize"] = 105;
-    prefs.numbers[L"ExplorerClassic.TextSize"] = 120;
-    prefs.numbers[L"ExplorerClassic.FontWeight"] = 700;
-    config = prefs.Read(L"explorer.exe");
-    CHECK(config.gdi.style.scale == 120 && config.directWrite.style.scale == 105);
-    CHECK(config.gdi.style.weight == 700 && config.directWrite.style.weight == 500);
-    CHECK(config.ResolveWeight(400, config.gdi.style) == 700);
-    CHECK(config.ResolveWeight(400, config.directWrite.style) == 500);
-    auto split = BuildRuntime(config, true);
-    CHECK(split->defaultFont.dwFamily == L"Arial");
-    CHECK(GdiFaceForWeight(split->defaultFont, FW_NORMAL) == L"Segoe UI");
-    prefs.families[L"ExplorerClassic.FontFamily"] = L"Missing Test Family 9832";
-    auto missing = BuildRuntime(prefs.Read(L"explorer.exe"), true);
-    CHECK(!missing->gdiValid && missing->dwValid);
-
-    prefs.numbers[L"ExplorerClassic.Enabled"] = 0;
-    config = prefs.Read(L"explorer.exe");
-    CHECK(config.gdi.IsDisabled() && !config.directWrite.IsDisabled());
-    prefs.numbers[L"ExplorerModern.Enabled"] = 0;
-    CHECK(prefs.Read(L"explorer.exe").IsDisabled());
-    prefs.numbers[L"StartMenu.Enabled"] = 0;
-    prefs.numbers[L"OtherShell.TextSize"] = 90;
-    prefs.numbers[L"SettingsApp.FontWeight"] = 0;
-    CHECK(prefs.Read(L"StartMenuExperienceHost.exe").IsDisabled());
-    CHECK(prefs.Read(L"SystemSettings.exe").directWrite.style.scale == 105);
-    CHECK(prefs.Read(L"SystemSettings.exe").directWrite.style.weight == 0);
-    CHECK(prefs.Read(L"ShellHost.exe").directWrite.style.scale == 90);
-    CHECK(prefs.Read(L"SearchHost.exe").directWrite.style.weight == 500);
+    prefs.family = L"  Arial  , Segoe UI";
+    prefs.numbers[L"General.FontWeight"] = 450;
+    prefs.numbers[L"General.BoldWeight"] = 650;
+    prefs.numbers[L"General.TextSize"] = 110;
+    for (auto process : {L"Explorer.exe", L"StartMenuExperienceHost.exe", L"SearchHost.exe",
+                         L"ShellExperienceHost.exe", L"ShellHost.exe", L"TextInputHost.exe",
+                         L"SystemSettings.exe"}) {
+        CHECK(IsSupportedShellProcess(process));
+        const auto settings = prefs.Read(process);
+        CHECK(!settings.IsDisabled() && settings.family == L"Arial");
+        CHECK(settings.explorer == !_wcsicmp(process, L"explorer.exe"));
+        CHECK(settings.scale == 110);
+        CHECK(settings.ResolveWeight(0) == 450);
+        CHECK(settings.ResolveWeight(599.5f) == 450);
+        CHECK(settings.ResolveWeight(600) == 650);
+        CHECK(settings.ResolveWeight(900) == 650);
+    }
     return true;
 }
 
 bool TestSettingBoundaries() {
     Preferences prefs;
-    prefs.families[L"General.FontFamily"] = L"  Arial  , Segoe UI";
-    for (const auto& [requested, expected] : {std::pair{-1, 100},
-                                              {0, 100},
-                                              {74, 75},
-                                              {75, 75},
-                                              {76, 76},
-                                              {199, 199},
-                                              {200, 200},
-                                              {201, 200}}) {
-        prefs.numbers[L"General.TextSize"] = requested;
-        const auto config = prefs.Read(L"explorer.exe");
-        CHECK(config.directWrite.style.family == L"Arial" && config.gdi.style.family == L"Arial");
-        CHECK(config.directWrite.style.scale == expected && config.gdi.style.scale == expected);
-    }
-    prefs.numbers[L"General.TextSize"] = 111;
+    prefs.family = L"Arial";
     for (const auto& [requested, expected] :
-         {std::pair{-1, 111}, {0, 111}, {74, 75}, {75, 75}, {200, 200}, {201, 200}}) {
-        prefs.numbers[L"ExplorerClassic.TextSize"] = requested;
-        const auto config = prefs.Read(L"explorer.exe");
-        CHECK(config.gdi.style.scale == expected && config.directWrite.style.scale == 111);
+         {std::pair{-1, 100}, {0, 100}, {74, 75}, {75, 75}, {76, 76},
+          {199, 199}, {200, 200}, {201, 200}}) {
+        prefs.numbers[L"General.TextSize"] = requested;
+        CHECK(prefs.Read(L"explorer.exe").scale == expected);
     }
-    prefs.numbers[L"General.FontWeight"] = 500;
-    for (const auto& [requested, expected] : {std::pair{-1, 500},
-                                              {0, 0},
-                                              {99, 100},
-                                              {100, 100},
-                                              {101, 101},
-                                              {899, 899},
-                                              {900, 900},
-                                              {901, 900}}) {
-        prefs.numbers[L"ExplorerModern.FontWeight"] = requested;
-        const auto config = prefs.Read(L"explorer.exe");
-        CHECK(config.directWrite.style.weight == expected && config.gdi.style.weight == 500);
+    for (int requested : {-1, 0, 99, 100, 101, 899, 900, 901}) {
+        prefs.numbers[L"General.FontWeight"] = requested;
+        prefs.numbers[L"General.BoldWeight"] = requested;
+        const auto settings = prefs.Read(L"explorer.exe");
+        const int clamped = std::clamp(requested, 100, 900);
+        CHECK(settings.weight == (requested > 0 ? clamped : 500));
+        CHECK(settings.boldWeight == (requested > 0 ? clamped : 700));
     }
-    prefs.families[L"General.FontFamily"].clear();
-    CHECK(prefs.Read(L"explorer.exe").IsDisabled());
     return true;
 }
 
 bool TestFontSelection() {
     Preferences prefs;
-    prefs.families[L"General.FontFamily"] = L"Arial";
+    prefs.family = L"Arial";
     prefs.numbers[L"General.FontWeight"] = 500;
     prefs.numbers[L"General.TextSize"] = 125;
     auto rt = BuildRuntime(prefs.Read(L"SystemSettings.exe"), true);
     CHECK(rt->gdiValid && rt->dwValid);
     CHECK(ChooseGdiWeight(599, *rt) == 500);
-    CHECK(ChooseGdiWeight(600, *rt) == 600);
+    CHECK(ChooseGdiWeight(600, *rt) == 700);
     CHECK(ChooseGdiWeight(700, *rt) == 700);
     CHECK(SelectDWriteReplacement(L"Segoe UI", *rt).scale == 1.25f);
     CHECK(SelectDWriteReplacement(L"Arial", *rt).scale == 1.0f);
@@ -151,6 +103,11 @@ bool TestFontSelection() {
     request.lfWeight = FW_NORMAL;
     request.lfCharSet = DEFAULT_CHARSET;
     wcscpy_s(request.lfFaceName, L"Segoe UI");
+    request.lfQuality = CLEARTYPE_QUALITY;
+    auto semibold = request;
+    semibold.lfWeight = FW_SEMIBOLD;
+    CHECK(ApplyToLogFontW(*rt, &semibold, GdiFontUse::dialog));
+    CHECK(semibold.lfWeight == 700 && semibold.lfQuality == CLEARTYPE_QUALITY);
     auto fixed = request;
     fixed.lfPitchAndFamily = FIXED_PITCH;
     CHECK(!ApplyToLogFontW(*rt, &fixed));
@@ -160,20 +117,20 @@ bool TestFontSelection() {
     ApplyToLogFontW(*rt, &request, GdiFontUse::draw);
     CHECK(request.lfHeight == -20);
 
-    prefs.numbers[L"General.ForceBaseWeight"] = 1;
+    prefs.numbers[L"General.BoldWeight"] = 500;
     rt = BuildRuntime(prefs.Read(L"SystemSettings.exe"), true);
     CHECK(ChooseGdiWeight(700, *rt) == 500);
-    prefs.families[L"ExplorerModern.FontFamily"] = L"Missing Test Family 9832";
+    prefs.family = L"Missing Test Family 9832";
     rt = BuildRuntime(prefs.Read(L"explorer.exe"), true);
-    CHECK(!rt->dwValid && rt->gdiValid);
-    CHECK(rt->missingDwFamilies.size() == 1 && rt->missingGdiFamilies.empty());
+    CHECK(!rt->dwValid && !rt->gdiValid);
+    CHECK(rt->missingDwFamilies.size() == 1 && rt->missingGdiFamilies.size() == 1);
     return true;
 }
 
 bool TestClassicText() {
     Preferences prefs;
-    prefs.families[L"General.FontFamily"] = L"Arial";
-    prefs.numbers[L"ExplorerClassic.TextSize"] = 125;
+    prefs.family = L"Arial";
+    prefs.numbers[L"General.TextSize"] = 125;
     auto rt = BuildRuntime(prefs.Read(L"explorer.exe"), true);
     CHECK(rt->gdiValid);
     PublishRuntime(rt);
@@ -226,7 +183,7 @@ bool TestClassicText() {
 // Exercise a real control without loading the module into a shell process.
 bool TestControlUpdates() {
     Preferences prefs;
-    prefs.families[L"General.FontFamily"] = L"Arial";
+    prefs.family = L"Arial";
     HWND label = CreateWindowExW(0, L"STATIC", L"Documents 01", WS_POPUP | SS_LEFT, 0, 0,
                                  320, 60, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     CHECK(label);
@@ -247,9 +204,8 @@ bool TestControlUpdates() {
 
     SIZE baseline{};
     for (int scale : {0, 110, 125, 0}) {
-        prefs.numbers[L"ExplorerClassic.Enabled"] = scale != 0;
-        prefs.numbers[L"ExplorerClassic.TextSize"] = scale;
-        PublishRuntime(BuildRuntime(prefs.Read(L"explorer.exe"), true));
+        prefs.numbers[L"General.TextSize"] = scale;
+        PublishRuntime(scale ? BuildRuntime(prefs.Read(L"explorer.exe"), true) : nullptr);
         HFONT font = sizing::CreateFontIndirectW_Hook(&request);
         CHECK(font);
         SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
@@ -280,9 +236,96 @@ bool TestControlUpdates() {
     return true;
 }
 
+bool TestVariableWeights() {
+    Preferences prefs;
+    prefs.family = L"Arial";
+    prefs.numbers[L"General.FontWeight"] = 450;
+    prefs.numbers[L"General.BoldWeight"] = 650;
+    const auto rt = BuildRuntime(prefs.Read(L"explorer.exe"), true);
+    const DWRITE_FONT_AXIS_VALUE axes[] = {
+        {DWRITE_FONT_AXIS_TAG_WIDTH, 95.0f}, {DWRITE_FONT_AXIS_TAG_WEIGHT, 600.0f}};
+    auto copy = MapExplicitWeight(axes, 2, rt->settings);
+    CHECK(copy && copy[0].axisTag == axes[0].axisTag && copy[0].value == 95.0f);
+    CHECK(copy[1].value == 650.0f && axes[1].value == 600.0f);
+    CHECK(!MapExplicitWeight(nullptr, 0, rt->settings));
+    CHECK(!MapExplicitWeight(axes, 1, rt->settings));
+    CHECK(!MapExplicitWeight(copy.get(), 2, rt->settings));
+    auto named = ChooseDWriteAxes(axes, 1, FW_SEMIBOLD, *rt);
+    CHECK(named.size() == 2 && named[0].value == 95.0f);
+    CHECK(named[1].axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT && named[1].value == 650.0f);
+    auto regular = ChooseDWriteAxes(nullptr, 0, 0, *rt);
+    CHECK(regular.size() == 1 && regular[0].value == 450.0f);
+    return true;
+}
+
+bool TestAxisOverrides(IDWriteTextFormat* format, IDWriteTextLayout* layout) {
+    ComPtr<IDWriteTextFormat3> format3;
+    ComPtr<IDWriteTextLayout4> layout4;
+    if (format->QueryInterface(IID_PPV_ARGS(&format3)) == E_NOINTERFACE ||
+        layout->QueryInterface(IID_PPV_ARGS(&layout4)) == E_NOINTERFACE) {
+        std::puts("SKIP DirectWrite font axis interfaces unavailable");
+        return true;
+    }
+    CHECK(format3 && layout4);
+    g_origFormatAxes = [](IDWriteTextFormat3* f, const DWRITE_FONT_AXIS_VALUE* axes,
+                          UINT32 count) -> HRESULT {
+        return f->SetFontAxisValues(axes, count);
+    };
+    g_origLayoutAxes = [](IDWriteTextLayout4* l, const DWRITE_FONT_AXIS_VALUE* axes,
+                          UINT32 count, DWRITE_TEXT_RANGE range) -> HRESULT {
+        return l->SetFontAxisValues(axes, count, range);
+    };
+    const DWRITE_FONT_AXIS_VALUE requested{DWRITE_FONT_AXIS_TAG_WEIGHT, 600.0f};
+    DWRITE_FONT_AXIS_VALUE actual{};
+    CHECK(SUCCEEDED(FormatAxes_Hook(format3.Get(), &requested, 1)));
+    CHECK(SUCCEEDED(format3->GetFontAxisValues(&actual, 1)));
+    CHECK(actual.axisTag == requested.axisTag && actual.value == 800.0f);
+    CHECK(SUCCEEDED(FormatAxes_Hook(format3.Get(), nullptr, 0)));
+    CHECK(format3->GetFontAxisValueCount() == 0);
+
+    CHECK(SUCCEEDED(LayoutAxes_Hook(layout4.Get(), &requested, 1, {1, 3})));
+    for (UINT32 i = 1; i <= 3; ++i) {
+        CHECK(SUCCEEDED(layout4->GetFontAxisValues(i, &actual, 1, nullptr)));
+        CHECK(actual.axisTag == requested.axisTag && actual.value == (i == 2 ? 600.0f : 800.0f));
+    }
+    return true;
+}
+
+bool TestMixedLayout() {
+    Preferences prefs;
+    prefs.family = L"Arial";
+    prefs.numbers[L"General.BoldWeight"] = 800;
+    auto rt = BuildRuntime(prefs.Read(L"SystemSettings.exe"), true);
+    CHECK(rt->dwValid);
+    PublishRuntime(rt);
+    ComPtr<IDWriteTextFormat> format;
+    CHECK(SUCCEEDED(g_dwFactory->CreateTextFormat(
+        L"Arial", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 14, L"en-US", format.GetAddressOf())));
+    ComPtr<IDWriteTextLayout> layout;
+    CHECK(SUCCEEDED(g_dwFactory->CreateTextLayout(
+        L"AB\uE700CD", 5, format.Get(), 240, 60, layout.GetAddressOf())));
+    CHECK(SUCCEEDED(layout->SetFontFamilyName(L"Segoe Fluent Icons", {2, 1})));
+    g_origSetFontWeight = [](IDWriteTextLayout* l, DWRITE_FONT_WEIGHT weight,
+                             DWRITE_TEXT_RANGE range) -> HRESULT {
+        return l->SetFontWeight(weight, range);
+    };
+    // A late weight request crosses two body runs and an icon, but not the outer letters.
+    CHECK(SUCCEEDED(SetFontWeight_Hook(layout.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD, {1, 3})));
+    constexpr int expected[] = {400, 800, 600, 800, 400};
+    for (UINT32 i = 0; i < std::size(expected); ++i) {
+        DWRITE_FONT_WEIGHT actual{};
+        CHECK(SUCCEEDED(layout->GetFontWeight(i, &actual)));
+        CHECK(static_cast<int>(actual) == expected[i]);
+    }
+    CHECK(TestAxisOverrides(format.Get(), layout.Get()));
+    PublishRuntime(nullptr);
+    return true;
+}
+
 bool TestModernText() {
     Preferences prefs;
-    prefs.families[L"General.FontFamily"] = L"Arial";
+    prefs.family = L"Arial";
     prefs.numbers[L"General.FontWeight"] = 500;
     g_origCreateTextFormat = [](IDWriteFactory* f, PCWSTR family, IDWriteFontCollection* collection,
                                 DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style,
@@ -319,16 +362,17 @@ int main() {
     if (!CreateDWriteFactory()) {
         return 1;
     }
-    const bool ok = TestAreas() && TestSettingBoundaries() && TestFontSelection() &&
-                    TestClassicText() && TestControlUpdates() && TestModernText();
+    const bool ok = TestGlobalSettings() && TestSettingBoundaries() && TestFontSelection() &&
+                    TestClassicText() && TestControlUpdates() && TestVariableWeights() &&
+                    TestMixedLayout() && TestModernText();
     PublishRuntime(nullptr);
     g_dwFactory->Release();
     g_dwFactory = nullptr;
     FreeLibrary(g_dwModule);
     if (ok) {
         std::puts(
-            "PASS defaults, bounds, area overrides, font selection, control updates, GDI, DirectWrite and glyph "
-            "protection");
+            "PASS global settings, bounds, font selection, GDI, control updates, variable axes, "
+            "mixed layouts and DirectWrite");
     }
     return ok ? 0 : 1;
 }
